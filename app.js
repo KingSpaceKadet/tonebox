@@ -1,6 +1,6 @@
 /* Tonebox 0.1.0 — an ad-free music player. Your files, the Audius catalog, live radio. */
 'use strict';
-const VERSION = '0.4.1';
+const VERSION = '0.4.2';
 const APP = 'tonebox';
 const AUD = 'https://api.audius.co/v1';
 const RADIO = 'https://de1.api.radio-browser.info/json';
@@ -977,7 +977,8 @@ function plistValue(n) {
 }
 // Returns { songs: [{title, artist, album, genre, plays, skips, loved}], playlists: [{name, songs: [...]}] }
 async function parseAppleFile(file) {
-  const text = await readText(file); const name = file.name.toLowerCase();
+  const text = (await readText(file)).replace(/^\uFEFF/, ''); const head = text.trimStart()[0];
+  let name = file.name.toLowerCase(); if (head === '{' || head === '[') name = 'x.json'; else if (head === '<') name = 'x.xml';
   const out = { songs: [], playlists: [] };
   if (name.endsWith('.xml') || text.trimStart().startsWith('<?xml')) {
     const doc = new DOMParser().parseFromString(text, 'application/xml');
@@ -1040,8 +1041,9 @@ async function pool(items, n, fn) { const out = []; let i = 0; await Promise.all
 async function importApple(files) {
   const all = { songs: [], playlists: [] };
   for (const f of files) { try { const r = await parseAppleFile(f); all.songs.push(...r.songs); all.playlists.push(...r.playlists); } catch (e) { console.warn(e); } }
-  if (!all.songs.length) { toast('No Apple Music songs found in that file. See the steps in this sheet.'); return; }
-  closeSheet(); toast(`Reading ${all.songs.length.toLocaleString()} songs…`, 8000);
+  if (!all.songs.length) { openSheet(`<p class="sheet-title">Nothing to import</p><p class="help">Tonebox couldn’t find any songs in ${esc(files.map(f => f.name + ' (' + Math.round(f.size / 1024) + ' KB)').join(', '))}. Pick tonebox-apple-music.json, a Library.xml or a CSV export.</p><div class="btn-row"><button class="btn primary" data-a="closeSheet">OK</button></div>`); return; }
+  const prog = msg => openSheet(`<p class="sheet-title">Importing your Apple Music</p><p class="help">${esc(msg)}</p><div class="spinner"></div><p class="help">Keep Tonebox open. This can take a few minutes.</p>`);
+  prog(`Found ${all.songs.length.toLocaleString()} songs and ${all.playlists.length} playlists. Learning your taste…`);
   // 1) teach the taste profile
   const artists = new Map();
   all.songs.forEach(s => {
@@ -1057,19 +1059,23 @@ async function importApple(files) {
   saveTaste();
   // 2) find your top artists on Audius so For You can use them
   let found = 0;
+  prog('Looking for your top artists on Audius…');
   if (online()) await pool(top.slice(0, 25), 4, async a => {
     try { const us = await aud('/users/search', { query: a.name, limit: 5 }); const u = (us || []).find(x => norm(x.name) === norm(a.name) && (x.track_count || 0) > 0 && (x.is_verified || (x.follower_count || 0) > 2000)); if (u) { const k = 'n:' + a.name; T.artists['a:' + u.id] = { name: u.name, id: u.id, w: T.artists[k].w }; delete T.artists[k]; found++; } } catch { }
   });
   saveTaste();
   // 3) rebuild playlists with whatever exists on Audius
   let made = 0, matched = 0, total = 0;
-  if (online()) for (const p of all.playlists.slice(0, 30)) {
-    const songs = p.songs.slice(0, 40); total += songs.length;
-    toast(`Matching “${p.name}”…`, 20000);
-    const hits = (await pool(songs, 4, matchOnAudius)).filter(Boolean);
+  if (online()) { const pls = all.playlists.slice(0, 20); for (let pi = 0; pi < pls.length; pi++) {
+    const p = pls[pi]; const songs = p.songs.slice(0, 30); total += songs.length;
+    prog(`Matching playlist “${p.name}” (${pi + 1} of ${pls.length})…`);
+    const first = await pool(songs.slice(0, 10), 4, matchOnAudius);
+    const rest = first.some(Boolean) ? await pool(songs.slice(10), 4, matchOnAudius) : [];
+    const hits = [...first, ...rest].filter(Boolean);
     matched += hits.length;
     if (hits.length) { await newPlaylist(p.name + ' (from Apple Music)', [...new Set(hits.map(t => t.id))]); made++; }
-  }
+  } }
+  prog('Building your For You station…');
   await refreshForYou(true);
   const msg = `Learned from ${all.songs.length.toLocaleString()} Apple Music songs. ${found} of your top artists are on Audius.` + (all.playlists.length ? ` Rebuilt ${made} playlist${made === 1 ? '' : 's'} (${matched} of ${total} songs found).` : '');
   T.apple.summary = msg; saveTaste();
@@ -1247,7 +1253,7 @@ document.addEventListener('click', e => {
   const fn = A[el.dataset.a]; if (!fn) return;
   e.preventDefault(); fn({ ...el.dataset }, el);
 });
-$('#appleIn').addEventListener('change', e => { const f = e.target.files; if (f && f.length) importApple([...f]); e.target.value = ''; });
+$('#appleIn').addEventListener('change', e => { const f = e.target.files; if (f && f.length) importApple([...f]).catch(err => { console.error(err); openSheet(`<p class="sheet-title">Import stopped</p><p class="help">${esc(err && err.message || err)}</p><div class="btn-row"><button class="btn primary" data-a="closeSheet">OK</button></div>`); }); e.target.value = ''; });
 $('#fileIn').addEventListener('change', e => { const f = e.target.files; if (f && f.length) importFiles(f); e.target.value = ''; });
 document.addEventListener('keydown', e => { if (e.target.matches('input')) return; if (e.code === 'Space') { e.preventDefault(); toggle(); } if (e.key === 'Escape') { if (!$('#sheet').hidden) closeSheet(); else if (!npEl.hidden) npEl.hidden = true; } });
 // swipe down to close Now Playing
