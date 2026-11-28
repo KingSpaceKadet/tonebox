@@ -1,6 +1,6 @@
 /* Tonebox 0.1.0 — an ad-free music player. Your files, the Audius catalog, live radio. */
 'use strict';
-const VERSION = '0.6.0';
+const VERSION = '0.7.0';
 const APP = 'tonebox';
 const AUD = 'https://api.audius.co/v1';
 const RADIO = 'https://de1.api.radio-browser.info/json';
@@ -489,7 +489,7 @@ V.home = async () => {
     <button class="tile" data-a="nav" data-v="downloads">${artBox('', 'Offline', '', false).replace('<span class="art-glyph">O</span>', I.dl)}<span>Saved offline</span></button>
     <button class="tile" data-a="tab" data-tab="radio">${artBox('', 'Radio', '', false).replace('<span class="art-glyph">R</span>', I.radio)}<span>Live radio</span></button>
   </div>`;
-  if (!lib.length) html += `<div class="callout"><h3>Start your library</h3><p>Play anything from Explore and tap the heart or Save offline to keep it here. You can also add music files from your phone.</p><div class="btn-row"><button class="btn primary" data-a="tab" data-tab="explore">Explore music</button><button class="btn" data-a="import">${I.folder} Add files</button></div></div>`;
+  if (!lib.length) html += `<div class="callout"><h3>Start your library</h3><p>Play anything from Explore and tap the heart or Save offline to keep it here. You can also add music files from your phone.</p><div class="btn-row"><button class="btn primary" data-a="tab" data-tab="explore">Explore music</button><button class="btn" data-a="import">${I.folder} Add files</button><button class="btn" data-a="setupLink">${I.spark} Set up from a link</button></div></div>`;
   if (recent.length) html += `<div class="section"><div class="section-head"><h2>Recently played</h2></div>${rowsHTML(recent.slice(0, 6), 'Recently played')}</div>`;
   if (top.length) html += `<div class="section"><div class="section-head"><h2>On repeat</h2></div>${rowsHTML(top, 'On repeat')}</div>`;
   html += `<div class="section"><div class="section-head"><h2>Moods</h2><button data-a="newMoodPl">Make your own</button></div>${moodCards(MOODS.slice(0, 6))}</div>`;
@@ -651,7 +651,7 @@ V.playlist = async ({ id }) => {
   const smartLine = p.smart?.kind === 'foryou' ? `<p class="muted small" style="margin:0">${I.spark} Learns from your listening${p.smart.basis ? ' · ' + esc(p.smart.basis) : ''} · updated ${ago(p.smart.updatedAt)}</p>` : p.smart ? `<p class="muted small" style="margin:0">${I.spark} Auto-updating mood mix · ${esc([...(p.smart.moods || []), ...(p.smart.genres || [])].join(', '))}${p.smart.updatedAt ? ' · updated ' + ago(p.smart.updatedAt) : ''}</p>` : '';
   return { title: p.name, html: `<div class="view"><div class="hero">${first ? artHTML(first, '') : artBox('', p.name, '')}<h2>${esc(p.name)}</h2><p>${list.length} songs · ${fmt(list.reduce((s, t) => s + (t.duration || 0), 0))}</p>${smartLine}</div>
     ${list.length ? playButtons(list, p.name) : ''}<div class="btn-row"><button class="btn" data-a="dlCtx" data-k="${ctxKey(list.map(t => t.id), '')}">${I.dl} Save offline</button>${p.smart ? `<button class="btn" data-a="smartRefresh" data-id="${esc(id)}">${I.spark} New mix</button>` : ''}<button class="btn" data-a="plMenu" data-id="${esc(id)}">${I.more} Edit</button></div>
-    ${list.length ? rowsHTML(list, p.name, { pl: id }) : `<div class="empty">${I.list}<p>Add songs with the ••• button on any song.</p></div>`}${missing ? `<p class="muted small">${missing} song${missing > 1 ? 's are' : ' is'} no longer available.</p>` : ''}</div>` };
+    ${list.length ? rowsHTML(list, p.name, { pl: id }) : `<div class="empty">${I.list}<p>${p.apple ? 'Finding songs from your Apple Music playlist…' : 'Add songs with the ••• button on any song.'}</p></div>`}${missing ? `<p class="muted small">${missing} song${missing > 1 ? 's are' : ' is'} no longer available.</p>` : ''}${p.apple && p.apple.some(x => !x[2]) ? `<p class="muted small">${online() ? 'Adding 30-second previews for songs that aren’t on Audius or SoundCloud…' : 'More songs from this Apple Music playlist load when you’re online.'}</p>` : ''}</div>`, after: async () => { if (p.apple && await fillApplePl(p) && view().id === id) render(); } };
 };
 
 /* ---------- moods, mixes and new releases ---------- */
@@ -691,7 +691,7 @@ async function refreshSmart(p) {
   if (!p.smart || !online()) return;
   if (p.smart.kind === 'foryou') return refreshForYou(true);
   p._refreshing = true;
-  try { const list = await buildMix(p.smart); if (list.length) { p.ids = list.map(t => t.id); p.smart.updatedAt = Date.now(); delete p._refreshing; await savePl(p); } }
+  try { let list = await buildMix(p.smart); if (S.sc.size && p.smart.sc !== false) { const sc = soundCloudPicks(await harvestSoundCloud(6).catch(() => []), Math.round(list.length * 0.4)); const out = []; list.forEach((t, i) => { out.push(t); if (i % 2 === 1 && sc.length) out.push(sc.shift()); }); list = out.concat(sc); } if (list.length) { p.ids = list.map(t => t.id); p.smart.updatedAt = Date.now(); delete p._refreshing; await savePl(p); } }
   catch (e) { console.warn(e); } finally { delete p._refreshing; }
 }
 async function refreshAllSmart() { for (const p of S.playlists.values()) if (p.smart && Date.now() - (p.smart.updatedAt || 0) > 12 * 3600e3) await refreshSmart(p); }
@@ -1046,11 +1046,31 @@ async function matchOnAudius2(s) {
   } catch { return null; }
 }
 async function pool(items, n, fn) { const out = []; let i = 0; await Promise.all(Array.from({ length: n }, async () => { while (i < items.length) { const k = i++; out[k] = await fn(items[k], k); } })); return out; }
-async function importApple(files) {
+function matchLocal(s, list) {
+  if (!s || !list?.length) return null; const nt = norm(lyricQuery(s).title), na = norm(s.artist).split(' ')[0];
+  return list.find(t => { const tt = norm(t.title); return nt.length > 1 && (tt.includes(nt) || nt.includes(tt) && tt.length > 3) && (norm(t.artist).includes(na) || norm(t.scUser).includes(na) || tt.includes(na)); }) || null;
+}
+// Fill an Apple playlist's missing songs with 30-second previews, a few at a time
+async function fillApplePl(p, max = 12) {
+  if (!p.apple || !online() || p._filling) return false;
+  const todo = p.apple.map((x, i) => [x, i]).filter(([x]) => !x[2]).slice(0, max); if (!todo.length) return false;
+  p._filling = true; let added = 0;
+  try {
+    for (const [x, i] of todo) {
+      try { const l = await itunes(x[1] + ' ' + x[0], 4); const nt = norm(x[0]); const hit = l.find(t => norm(t.title).includes(nt) || nt.includes(norm(t.title))) || null; x[2] = hit ? 1 : -1;
+        if (hit) { const before = p.apple.slice(0, i).filter(y => y[2] === 1).length; p.ids = p.ids.filter(id => id !== hit.id); p.ids.splice(Math.min(before, p.ids.length), 0, hit.id); added++; } }
+      catch (e) { if (String(e).includes('403') || String(e).includes('429')) break; }
+      await new Promise(r => setTimeout(r, 400));
+    }
+    p.appleAt = Date.now(); delete p._filling; await savePl(p);
+  } finally { delete p._filling; }
+  return added > 0;
+}
+async function importApple(files, opts = {}) {
   const all = { songs: [], playlists: [] };
   for (const f of files) { try { const r = await parseAppleFile(f); all.songs.push(...r.songs); all.playlists.push(...r.playlists); } catch (e) { console.warn(e); } }
-  if (!all.songs.length) { openSheet(`<p class="sheet-title">Nothing to import</p><p class="help">Tonebox couldn’t find any songs in ${esc(files.map(f => f.name + ' (' + Math.round(f.size / 1024) + ' KB)').join(', '))}. Pick tonebox-apple-music.json, a Library.xml or a CSV export.</p><div class="btn-row"><button class="btn primary" data-a="closeSheet">OK</button></div>`); return; }
-  const prog = msg => openSheet(`<p class="sheet-title">Importing your Apple Music</p><p class="help">${esc(msg)}</p><div class="spinner"></div><p class="help">Keep Tonebox open. This can take a few minutes.</p>`);
+  if (!all.songs.length) { if (opts.quiet) return; openSheet(`<p class="sheet-title">Nothing to import</p><p class="help">Tonebox couldn’t find any songs in ${esc(files.map(f => f.name + ' (' + Math.round(f.size / 1024) + ' KB)').join(', '))}. Pick tonebox-apple-music.json, a Library.xml or a CSV export.</p><div class="btn-row"><button class="btn primary" data-a="closeSheet">OK</button></div>`); return; }
+  const prog = opts.prog || (msg => openSheet(`<p class="sheet-title">Importing your Apple Music</p><p class="help">${esc(msg)}</p><div class="spinner"></div><p class="help">Keep Tonebox open. This can take a few minutes.</p>`));
   prog(`Found ${all.songs.length.toLocaleString()} songs and ${all.playlists.length} playlists. Learning your taste…`);
   // 1) teach the taste profile
   const artists = new Map();
@@ -1072,21 +1092,31 @@ async function importApple(files) {
     try { const us = await aud('/users/search', { query: a.name, limit: 5 }); const u = (us || []).find(x => norm(x.name) === norm(a.name) && (x.track_count || 0) > 0 && (x.is_verified || (x.follower_count || 0) > 2000)); if (u) { const k = 'n:' + a.name; T.artists['a:' + u.id] = { name: u.name, id: u.id, w: T.artists[k].w }; delete T.artists[k]; found++; } } catch { }
   });
   saveTaste();
-  // 3) rebuild playlists with whatever exists on Audius
+  // 3) rebuild every playlist: Audius and your SoundCloud artists now, Apple previews fill the gaps when you open it
   let made = 0, matched = 0, total = 0;
-  if (online()) { const pls = all.playlists.slice(0, 20); for (let pi = 0; pi < pls.length; pi++) {
-    const p = pls[pi]; const songs = p.songs.slice(0, 30); total += songs.length;
-    prog(`Matching playlist “${p.name}” (${pi + 1} of ${pls.length})…`);
-    const first = await pool(songs.slice(0, 10), 4, matchOnAudius);
-    const rest = first.some(Boolean) ? await pool(songs.slice(10), 4, matchOnAudius) : [];
-    const hits = [...first, ...rest].filter(Boolean);
-    matched += hits.length;
-    if (hits.length) { await newPlaylist(p.name + ' (from Apple Music)', [...new Set(hits.map(t => t.id))]); made++; }
-  } }
+  if (online()) {
+    prog('Reading songs from your SoundCloud artists…');
+    const scPool = await harvestSoundCloud(opts.scMax || 14).catch(() => []);
+    const pls = all.playlists.filter(p => p.songs.length).slice(0, 80);
+    for (let pi = 0; pi < pls.length; pi++) {
+      const p = pls[pi]; const songs = p.songs.slice(0, 40); total += songs.length;
+      prog(`Rebuilding playlist “${p.name}” (${pi + 1} of ${pls.length})…`);
+      const first = await pool(songs.slice(0, 10), 4, matchOnAudius);
+      const rest = first.some(Boolean) ? await pool(songs.slice(10), 4, matchOnAudius) : [];
+      const hits = [...first, ...rest].map((t, i) => t || matchLocal(songs[i], scPool));
+      matched += hits.filter(Boolean).length;
+      const name = p.name;
+      const old = [...S.playlists.values()].find(x => x.name === name && x.apple);
+      const fields = { ids: [...new Set(hits.filter(Boolean).map(t => t.id))], apple: songs.map((x, i) => [x.title, x.artist, hits[i] ? 1 : 0]), appleAt: 0 };
+      if (old) { Object.assign(old, fields); await savePl(old); } else await newPlaylist(name, fields.ids, { apple: fields.apple, appleAt: 0 });
+      made++;
+    }
+  }
   prog('Building your For You station…');
   await refreshForYou(true);
-  const msg = `Learned from ${all.songs.length.toLocaleString()} Apple Music songs. ${found} of your top artists are on Audius.` + (all.playlists.length ? ` Rebuilt ${made} playlist${made === 1 ? '' : 's'} (${matched} of ${total} songs found).` : '');
+  const msg = `Learned from ${all.songs.length.toLocaleString()} Apple Music songs. ${found} of your top artists are on Audius.` + (made ? ` Rebuilt ${made} playlist${made === 1 ? '' : 's'} (${matched} of ${total} songs found on Audius and SoundCloud; previews fill the rest when you open one).` : '');
   T.apple.summary = msg; saveTaste();
+  if (opts.quiet) return msg;
   openSheet(`<p class="sheet-title">Apple Music imported</p><p class="help">${esc(msg)}</p><p class="help">Audius is mostly independent artists, so many chart songs won’t be there. Your For You station now leans toward your Apple Music taste.</p><div class="btn-row" style="margin-top:12px"><button class="btn primary" data-a="openFY">Open For you</button><button class="btn" data-a="closeSheet">Done</button></div>`);
   render();
 }
@@ -1133,13 +1163,13 @@ async function addSoundCloud(url) {
     toast('Added to SoundCloud.'); return it;
   } catch { toast('SoundCloud couldn’t find that link, or it’s private.'); }
 }
-async function addSoundCloudMany(text) {
+async function addSoundCloudMany(text, quiet) {
   let items = [];
   try { const j = JSON.parse(text); items = (j.soundcloud || j).map(x => typeof x === 'string' ? { url: x } : x); }
   catch { items = [...text.matchAll(/https:\/\/(?:www\.|m\.|on\.)?soundcloud\.com\/[^\s)"'<>]+/gi)].map(m => ({ url: m[0].replace(/[.,;]+$/, '') })); }
   items = items.filter(x => x && x.url && !S.sc.has('s:' + hash(x.url)));
-  if (!items.length) return toast('No new SoundCloud links found.');
-  openSheet(`<p class="sheet-title">Adding ${items.length} SoundCloud links…</p><div class="spinner"></div>`);
+  if (!items.length) return quiet ? 0 : toast('No new SoundCloud links found.');
+  if (!quiet) openSheet(`<p class="sheet-title">Adding ${items.length} SoundCloud links…</p><div class="spinner"></div>`);
   let ok = 0;
   await pool(items, 4, async x => {
     let meta = {};
@@ -1149,6 +1179,7 @@ async function addSoundCloudMany(text) {
     ok++;
   });
   await DB.put('meta', 'soundcloud', [...S.sc.values()]);
+  if (quiet) return ok;
   closeSheet(); toast(`Added ${ok} SoundCloud link${ok === 1 ? '' : 's'}.`); render();
 }
 V.soundcloud = async ({ play }) => {
@@ -1238,6 +1269,40 @@ async function scPlay(t) {
 function scStop() { if (SCW.player) { try { SCW.player.pause(); } catch { } } SCW.playing = false; npEl.classList.remove('sc-on'); const b = $('#npSc'); if (b) b.hidden = true; }
 const isSc = () => S.current && S.current.src === 'sctrack';
 
+/* ---------- one-tap setup from a private link ---------- */
+// The link carries a key after # (never sent to the server). The matching file in setup/ is encrypted with it.
+function parseSetup(str) { const m = String(str || '').match(/#?setup\.([a-f0-9]{8,64})\.([A-Za-z0-9_-]{20,})/); return m ? { id: m[1], key: m[2] } : null; }
+async function decryptSetup({ id, key }) {
+  const r = await fetch(`setup/${id}.bin?x=${Date.now()}`, { cache: 'no-store' }); if (!r.ok) throw new Error('The setup file wasn’t found. Ask Claude for a new link.');
+  const buf = new Uint8Array(await r.arrayBuffer());
+  const raw = Uint8Array.from(atob(key.replace(/-/g, '+').replace(/_/g, '/') + '=='.slice(0, (4 - key.length % 4) % 4)), c => c.charCodeAt(0));
+  const k = await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['decrypt']);
+  const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: buf.slice(0, 12) }, k, buf.slice(12));
+  const text = await new Response(new Blob([plain]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
+  return JSON.parse(text);
+}
+async function runSetup(ref) {
+  const prog = msg => openSheet(`<p class="sheet-title">Setting up your Tonebox</p><p class="help">${esc(msg)}</p><div class="spinner"></div><p class="help">Keep Tonebox open. This takes a few minutes the first time.</p>`);
+  try {
+    prog('Unlocking your music…');
+    const data = await decryptSetup(ref);
+    if (data.soundcloud?.length) { prog(`Adding ${data.soundcloud.length} SoundCloud artist pages…`); await addSoundCloudMany(JSON.stringify({ soundcloud: data.soundcloud }), true); }
+    if (data.apple) { const f = new File([JSON.stringify(data.apple)], 'tonebox-apple-music.json', { type: 'application/json' }); await importApple([f], { quiet: true, prog }); }
+    prog('Making your mood mixes…');
+    for (const m of (data.moods || [])) { if (![...S.playlists.values()].some(p => p.name === m.name)) { const p = await newPlaylist(m.name, [], { smart: { moods: m.moods, genres: m.genres || [], fresh: true, updatedAt: 0 } }); await refreshSmart(p); } }
+    prog('Building your For You station…');
+    await refreshForYou(true);
+    await DB.put('meta', 'setupDone', { id: ref.id, at: Date.now() });
+    openSheet(`<p class="sheet-title">You’re all set</p><p class="help">Your taste, playlists, SoundCloud artists, mood mixes and For You station are ready.</p><div class="btn-row" style="margin-top:12px"><button class="btn primary" data-a="playFY">${I.play} Play For you</button><button class="btn" data-a="closeSheet">Look around</button></div>`);
+    setTab('home');
+  } catch (e) { console.error(e); openSheet(`<p class="sheet-title">Setup stopped</p><p class="help">${esc(e.message || e)}</p><div class="btn-row"><button class="btn primary" data-a="closeSheet">OK</button></div>`); }
+}
+function setupSheet() {
+  openSheet(`<form id="suForm"><p class="sheet-title">Set up from your link</p><p class="help">Paste the setup link Claude gave you.</p><input class="field" id="suVal" placeholder="https://kingspacekadet.github.io/tonebox/#setup…" autocomplete="off"><div class="btn-row"><button type="button" class="btn" data-a="closeSheet">Cancel</button><button type="button" class="btn" id="suPaste">Paste</button><button class="btn primary">Set up</button></div></form>`);
+  $('#suPaste').onclick = async () => { try { $('#suVal').value = await navigator.clipboard.readText(); } catch { toast('Tap the box and choose Paste.'); } };
+  $('#suForm').onsubmit = e => { e.preventDefault(); const ref = parseSetup($('#suVal').value); if (!ref) return toast('That isn’t a Tonebox setup link.'); runSetup(ref); };
+}
+
 async function render() {
   S.ctx = {};
   const v = view(); const fn = V[v.v] || V.home;
@@ -1284,7 +1349,7 @@ function settingsSheet() {
   openSheet(`<p class="sheet-title">Tonebox</p><div id="stInfo"><div class="spinner"></div></div>
     <div class="help"><p><b>Put Tonebox on your Home Screen</b></p><ol><li>Open this page in Safari.</li><li>Tap the Share button, then <b>Add to Home Screen</b>.</li><li>Open Tonebox from its icon. It runs full screen and keeps playing on the lock screen.</li></ol>
     <p>Songs you save for offline and files you add are stored on this phone only. Deleting Tonebox from the Home Screen or clearing Safari website data removes them.</p></div>
-    <div class="list">${act('taste', I.spark, 'Your taste')}${act('appleImport', I.note, 'Import from Apple Music')}${act('carToggle', I.note, (S.carLyrics ? 'Turn off' : 'Turn on') + ' lyrics on car and lock screen')}${act('import', I.folder, 'Add music files')}${act('clearOffline', I.trash, 'Remove all offline copies', {}, 'danger')}${act('clearAll', I.trash, 'Erase everything in Tonebox', {}, 'danger')}</div>
+    <div class="list">${act('setupLink', I.spark, 'Set up from a link')}${act('taste', I.spark, 'Your taste')}${act('appleImport', I.note, 'Import from Apple Music')}${act('carToggle', I.note, (S.carLyrics ? 'Turn off' : 'Turn on') + ' lyrics on car and lock screen')}${act('import', I.folder, 'Add music files')}${act('clearOffline', I.trash, 'Remove all offline copies', {}, 'danger')}${act('clearAll', I.trash, 'Erase everything in Tonebox', {}, 'danger')}</div>
     <p class="credit">Tonebox ${VERSION}. Online music from Audius, radio from Radio Browser. No ads, no tracking, no account.</p>`);
   (async () => {
     let used = '—', quota = '—', persisted = 'No';
@@ -1355,7 +1420,7 @@ const A = {
   lyrics: () => toggleLyrics(),
   lyrSeek: d => { const l = LY.lines[+d.i]; if (l) { audio.currentTime = l.t; LY.userScroll = false; if (audio.paused) audio.play().catch(() => { }); } },
   carToggle: () => { S.carLyrics = !S.carLyrics; savePrefs(); closeSheet(); if (S.carLyrics) { loadLyricsFor(S.current); syncLyric(true); toast('The current lyric line now shows on CarPlay and the lock screen.'); } else { if (S.current) setMediaSession(S.current); toast('Car and lock screen show the song title again.'); } },
-  appleImport: () => appleSheet(), pickApple: () => $('#appleIn').click(),
+  setupLink: () => setupSheet(), appleImport: () => appleSheet(), pickApple: () => $('#appleIn').click(),
   taste: () => tasteSheet(), tastePick: () => tastePick(),
   tasteReset: () => confirmSheet('Start over?', 'Tonebox forgets what it learned about your taste. Your library and playlists stay.', 'Start over', async () => { Object.assign(T, { artists: {}, genres: {}, moods: {}, heard: {}, skipped: {}, events: 0, at: Date.now() }); saveTaste(); render(); toast('Taste reset.'); }),
   playFY: async () => { let p = forYouPl(); if (!p || !p.ids.length) { toast('Building your station…'); p = await refreshForYou(true); } if (p && p.ids.length) playList(p.ids, 0, FY_NAME); else toast(online() ? 'Play a few songs first so Tonebox can learn your taste.' : 'Connect to the internet to build your station.'); },
@@ -1422,5 +1487,6 @@ window.addEventListener('online', netChange); window.addEventListener('offline',
   $('#netPill').hidden = online();
   updatePlayState(); updateNowPlaying(); updateSleep();
   await render();
+  const su = parseSetup(location.hash); if (su) { history.replaceState(null, '', location.pathname + location.search); runSetup(su); }
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(e => console.warn('SW', e));
 })();
