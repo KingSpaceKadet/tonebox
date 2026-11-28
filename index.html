@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Tonebox</title>
+<meta name="description" content="Tonebox is an ad-free music player: your own files, the Audius catalog and live radio, online and offline.">
+<meta name="theme-color" content="#11121A">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Tonebox">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=Inter:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="app">
+  <header id="top">
+    <button class="icon-btn" id="backBtn" data-a="back" aria-label="Back" hidden>
+      <svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>
+    </button>
+    <h1 id="viewTitle">Home</h1>
+    <div class="top-actions">
+      <span class="net-pill" id="netPill" hidden>Offline</span>
+      <button class="icon-btn" data-a="settings" aria-label="Settings">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <main id="main" tabindex="-1"></main>
+
+  <div id="dock">
+    <div id="mini" hidden>
+      <div class="mini-progress"><span id="miniBar"></span></div>
+      <button class="mini-open" data-a="openNP" aria-label="Open player">
+        <span class="art sm" id="miniArt"></span>
+        <span class="mini-text"><b id="miniTitle"></b><small id="miniArtist"></small></span>
+      </button>
+      <button class="icon-btn" data-a="toggle" aria-label="Play or pause" id="miniPlay"></button>
+      <button class="icon-btn" data-a="next" aria-label="Next track">
+        <svg viewBox="0 0 24 24"><path class="fill" d="M6 5l9 7-9 7z"/><path d="M18 5v14"/></svg>
+      </button>
+    </div>
+    <nav id="tabs">
+      <button data-a="tab" data-tab="home" class="on"><svg viewBox="0 0 24 24"><path d="M4 11l8-7 8 7v9h-5v-6H9v6H4z"/></svg><span>Home</span></button>
+      <button data-a="tab" data-tab="explore"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg><span>Explore</span></button>
+      <button data-a="tab" data-tab="radio"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="2"/><path d="M7.8 16.2a6 6 0 0 1 0-8.4M16.2 7.8a6 6 0 0 1 0 8.4M4.9 19.1a10 10 0 0 1 0-14.2M19.1 4.9a10 10 0 0 1 0 14.2"/></svg><span>Radio</span></button>
+      <button data-a="tab" data-tab="library"><svg viewBox="0 0 24 24"><path d="M5 4v16M10 4v16M15 4l5 16"/></svg><span>Library</span></button>
+    </nav>
+  </div>
+
+  <section id="np" aria-label="Now playing" hidden>
+    <div class="np-bg" id="npBg"></div>
+    <div class="np-inner">
+      <div class="np-head">
+        <button class="icon-btn" data-a="closeNP" aria-label="Close player"><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>
+        <div class="np-ctx"><small>Playing from</small><b id="npCtx">Library</b></div>
+        <button class="icon-btn" data-a="moreCurrent" aria-label="More options"><svg viewBox="0 0 24 24"><circle class="fill" cx="5" cy="12" r="1.6"/><circle class="fill" cx="12" cy="12" r="1.6"/><circle class="fill" cx="19" cy="12" r="1.6"/></svg></button>
+      </div>
+      <div class="np-art-wrap"><div class="art xl" id="npArt"></div></div>
+      <div class="np-meta">
+        <div class="np-titles"><h2 id="npTitle"></h2><button class="link" id="npArtist" data-a="npArtist"></button></div>
+        <button class="icon-btn love" id="npLove" data-a="loveCurrent" aria-label="Love"></button>
+      </div>
+      <div class="np-scrub" id="npScrubWrap">
+        <input type="range" id="scrub" min="0" max="1000" value="0" aria-label="Seek">
+        <div class="np-times"><span id="tCur">0:00</span><span id="tDur">0:00</span></div>
+      </div>
+      <div class="np-live" id="npLive" hidden><span class="dot"></span> Live radio</div>
+      <div class="np-controls">
+        <button class="icon-btn" data-a="shuffle" id="btnShuffle" aria-label="Shuffle"><svg viewBox="0 0 24 24"><path d="M16 4h4v4M4 20L20 4M20 16v4h-4M15 15l5 5M4 4l5 5"/></svg></button>
+        <button class="icon-btn big" data-a="prev" aria-label="Previous"><svg viewBox="0 0 24 24"><path class="fill" d="M18 5l-9 7 9 7z"/><path d="M6 5v14"/></svg></button>
+        <button class="play-btn" data-a="toggle" id="npPlay" aria-label="Play or pause"></button>
+        <button class="icon-btn big" data-a="next" aria-label="Next"><svg viewBox="0 0 24 24"><path class="fill" d="M6 5l9 7-9 7z"/><path d="M18 5v14"/></svg></button>
+        <button class="icon-btn" data-a="repeat" id="btnRepeat" aria-label="Repeat"><svg viewBox="0 0 24 24"><path d="M17 2l3 3-3 3M3 11V9a4 4 0 0 1 4-4h13M7 22l-3-3 3-3M21 13v2a4 4 0 0 1-4 4H4"/></svg><i id="rep1">1</i></button>
+      </div>
+      <div class="np-foot">
+        <button class="chip-btn" data-a="sleep" id="btnSleep"><svg viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg><span id="sleepLabel">Sleep</span></button>
+        <button class="chip-btn" data-a="download" id="btnDl"><svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg><span id="dlLabel">Save offline</span></button>
+        <button class="chip-btn" data-a="queue"><svg viewBox="0 0 24 24"><path d="M4 6h12M4 12h12M4 18h8M18 15v6M15 18h6"/></svg><span>Up next</span></button>
+      </div>
+    </div>
+  </section>
+
+  <div id="sheet" hidden>
+    <div class="sheet-scrim" data-a="closeSheet"></div>
+    <div class="sheet-card" role="dialog" aria-modal="true"><div id="sheetBody"></div></div>
+  </div>
+  <div id="toast" role="status" aria-live="polite"></div>
+  <input type="file" id="fileIn" accept="audio/*,.mp3,.m4a,.aac,.wav,.flac,.ogg,.opus" multiple hidden>
+</div>
+<audio id="audio" preload="auto" playsinline></audio>
+<script src="app.js"></script>
+</body>
+</html>
