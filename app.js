@@ -1,6 +1,6 @@
 /* Tonebox 0.1.0 — an ad-free music player. Your files, the Audius catalog, live radio. */
 'use strict';
-const VERSION = '0.8.0';
+const VERSION = '0.9.0';
 const APP = 'tonebox';
 const AUD = 'https://api.audius.co/v1';
 const RADIO = 'https://de1.api.radio-browser.info/json';
@@ -104,6 +104,7 @@ async function loadAll() {
   ((await DB.get('meta', 'follows')) || []).forEach(a => S.follows.set(String(a.id), a));
   await loadTaste();
   await loadGraph();
+  S.yourNew = (await DB.get('meta', 'yourNew')) || null; if (S.yourNew) S.yourNew.list.forEach(t => S.cat.set(t.id, S.tracks.get(t.id) || t));
   ((await DB.get('meta', 'soundcloud')) || []).forEach(x => S.sc.set(x.id, x));
 }
 const saveTrack = t => DB.put('tracks', t.id, t).catch(e => console.warn(e));
@@ -494,6 +495,7 @@ V.home = async () => {
   if (recent.length) html += `<div class="section"><div class="section-head"><h2>Recently played</h2></div>${rowsHTML(recent.slice(0, 6), 'Recently played')}</div>`;
   if (top.length) html += `<div class="section"><div class="section-head"><h2>On repeat</h2></div>${rowsHTML(top, 'On repeat')}</div>`;
   html += `<div class="section"><div class="section-head"><h2>Moods</h2><button data-a="newMoodPl">Make your own</button></div>${moodCards(MOODS.slice(0, 6))}</div>`;
+  if (G.artists.size && online()) html += `<div class="section" id="homeYourNew"><div class="section-head"><h2>New from your artists</h2></div>${S.yourNew?.list?.length ? '' : '<div class="spinner"></div>'}<div class="ynl">${S.yourNew?.list?.length ? rowsHTML(S.yourNew.list.slice(0, 8), 'New from your artists', { sub: newSub }) : ''}</div></div>`;
   html += stationsShelf();
   const smarts = [...S.playlists.values()].filter(p => p.smart && p.smart.kind !== 'foryou');
   if (smarts.length) html += `<div class="section"><div class="section-head"><h2>Your mixes</h2></div><div class="shelf">${smarts.map(p => cardHTML('nav', { v: 'playlist', id: p.id }, getT(p.ids[0]) ? artHTML(getT(p.ids[0]), '') : artBox('', p.name, ''), p.name, `${p.ids.length} songs · updated ${p.smart.updatedAt ? ago(p.smart.updatedAt) : 'soon'}`)).join('')}</div></div>`;
@@ -507,6 +509,7 @@ V.home = async () => {
     if (!online()) return;
     refreshForYou().then(p => { const el = $('#fyBasis'); if (el && p) el.textContent = `${p.ids.length} songs picked from ${p.smart.basis || 'your listening'}`; });
     refreshAllSmart();
+    if (G.artists.size) yourNewReleases().then(l => { const el = $('#homeYourNew'); if (!el) return; el.querySelector('.spinner')?.remove(); el.querySelector('.ynl').innerHTML = l.length ? rowsHTML(l.slice(0, 8), 'New from your artists', { sub: newSub }) : '<p class="muted">Nothing new from your artists in the last 6 weeks.</p>'; markRows(); }).catch(() => { });
     lovedArtistPreviews().then(l => { const el = $('#homePrev'); if (el) el.querySelector('.spinner')?.replaceWith(Object.assign(document.createElement('div'), { innerHTML: l.length ? previewRows(l.slice(0, 8), 'Previews from your artists') + '<p class="muted small">30-second previews from Apple. Tap ••• to buy the full song.</p>' : '<p class="muted">No previews found.</p>' })); markRows(); }).catch(() => { const el = $('#homePrev'); if (el) el.remove(); });
     followNew().then(l => { const el = $('#homeNew'); if (el) el.querySelector('.spinner')?.replaceWith(Object.assign(document.createElement('div'), { innerHTML: l.length ? rowsHTML(l.slice(0, 6), 'New from artists you follow') : '<p class="muted">No new releases from the artists you follow in the last two months.</p>' })); markRows(); }).catch(() => { });
     freshPicks().then(l => { const el = $('#homeFresh'); if (el) el.querySelector('.spinner')?.replaceWith(Object.assign(document.createElement('div'), { className: 'shelf', innerHTML: l.slice(0, 16).map(t => { const k = ctxKey(l.map(x => x.id), 'Fresh releases'); return `<button class="card" data-a="playCtx" data-k="${k}" data-i="${l.indexOf(t)}">${artHTML(t, '')}<b>${esc(t.title)}</b><small>${esc(t.artist)}</small></button>`; }).join('') })); }).catch(() => { const el = $('#homeFresh'); if (el) el.remove(); });
@@ -1136,12 +1139,17 @@ function appleSheet() {
 }
 
 /* ---------- 30-second previews from Apple's public iTunes Search ---------- */
+function fromItunes(x) {
+  const id = 'p:' + x.trackId; if (S.tracks.has(id)) return S.tracks.get(id); if (S.cat.has(id)) return S.cat.get(id);
+  const t = { id, src: 'preview', title: x.trackName, artist: x.artistName, album: x.collectionName || '', genre: x.primaryGenreName || '', duration: 30, url: x.previewUrl, artUrl: (x.artworkUrl100 || '').replace('100x100bb', '600x600bb'), link: x.trackViewUrl, released: x.releaseDate || '', itArtist: x.artistId || 0, price: x.trackPrice > 0 ? `${x.currency === 'USD' ? '$' : ''}${x.trackPrice}` : '' };
+  S.cat.set(id, t); return t;
+}
 async function itunes(term, limit = 25) {
   const r = await fetch(`https://itunes.apple.com/search?media=music&entity=song&limit=${limit}&term=${encodeURIComponent(term)}`);
   if (!r.ok) throw new Error('iTunes ' + r.status);
   return (await r.json()).results.filter(x => x.previewUrl).map(x => {
     const id = 'p:' + x.trackId; if (S.tracks.has(id)) return S.tracks.get(id);
-    const t = { id, src: 'preview', title: x.trackName, artist: x.artistName, album: x.collectionName || '', genre: x.primaryGenreName || '', duration: 30, url: x.previewUrl, artUrl: (x.artworkUrl100 || '').replace('100x100bb', '600x600bb'), link: x.trackViewUrl, price: x.trackPrice > 0 ? `${x.currency === 'USD' ? '$' : ''}${x.trackPrice}` : '' };
+    const t = { id, src: 'preview', title: x.trackName, artist: x.artistName, album: x.collectionName || '', genre: x.primaryGenreName || '', duration: 30, url: x.previewUrl, artUrl: (x.artworkUrl100 || '').replace('100x100bb', '600x600bb'), link: x.trackViewUrl, released: x.releaseDate || '', itArtist: x.artistId || 0, price: x.trackPrice > 0 ? `${x.currency === 'USD' ? '$' : ''}${x.trackPrice}` : '' };
     S.cat.set(id, t); return t;
   });
 }
@@ -1212,7 +1220,7 @@ function scFrame(id, url, parent) {
 const scArt = u => (u || '').replace('-large.', '-t500x500.');
 function fromSound(s, artistName) {
   const id = 'sct:' + s.id; if (S.tracks.has(id)) return S.tracks.get(id);
-  const t = { id, src: 'sctrack', title: s.title, artist: artistName || s.user?.username || 'SoundCloud', scUser: s.user?.username || '', genre: s.genre || '', duration: Math.round((s.duration || s.full_duration || 0) / 1000), url: s.permalink_url, artUrl: scArt(s.artwork_url || s.user?.avatar_url), link: s.permalink_url };
+  const t = { id, src: 'sctrack', title: s.title, artist: artistName || s.user?.username || 'SoundCloud', scUser: s.user?.username || '', genre: s.genre || '', duration: Math.round((s.duration || s.full_duration || 0) / 1000), url: s.permalink_url, artUrl: scArt(s.artwork_url || s.user?.avatar_url), link: s.permalink_url, released: s.display_date || s.release_date || s.created_at || '' };
   S.cat.set(id, t); return t;
 }
 function soundCloudPicks(pool, n) {
@@ -1261,7 +1269,7 @@ let scChain = Promise.resolve();
 function scPageTracks(pg) {
   const run = async () => {
     const c = await DB.get('meta', 'sct:' + pg.id);
-    if (c && (Date.now() - c.at < 86400e3 || !online())) return c.tracks.map(reuse);
+    if (c && (Date.now() - c.at < 12 * 3600e3 || !online())) return c.tracks.map(reuse);
     if (!online()) return [];
     await scApi();
     const box = $('#scHarvest'); box.innerHTML = ''; const w = SC.Widget(scFrame('scH', pg.url, box));
@@ -1277,7 +1285,7 @@ async function harvestSoundCloud(max = 14) {
   const pages = [...S.sc.values()].filter(pg => !G.artists.size || gArtist(pg.title));
   if (!pages.length) return [];
   const out = [], stale = [];
-  for (const pg of pages) { const c = await DB.get('meta', 'sct:' + pg.id); if (c && Date.now() - c.at < 86400e3) out.push(...c.tracks.map(reuse)); else stale.push(pg); }
+  for (const pg of pages) { const c = await DB.get('meta', 'sct:' + pg.id); if (c && Date.now() - c.at < 12 * 3600e3) out.push(...c.tracks.map(reuse)); else stale.push(pg); }
   if (!online()) return out;
   const weight = pg => (T.artists['n:' + pg.title]?.w || 0) + (gArtist(pg.title)?.w || 0) / 10;
   stale.sort((a, b) => weight(b) - weight(a));
@@ -1290,7 +1298,7 @@ let itChain = Promise.resolve(), itLast = 0;
 function artistPreviews(name) {
   const run = async () => {
     const k = 'itn:' + name.toLowerCase(); const c = await DB.get('meta', k);
-    if (c && (Date.now() - c.at < 7 * 86400e3 || !online())) return c.tracks.map(reuse);
+    if (c && (Date.now() - c.at < 2 * 86400e3 || !online())) return c.tracks.map(reuse);
     if (!online()) return [];
     const wait = itLast + 2200 - Date.now(); if (wait > 0) await sleep(wait); itLast = Date.now();
     try { const nn = norm(name); const l = (await itunes(name, 30)).filter(t => norm(t.artist).includes(nn)); await DB.put('meta', k, { at: Date.now(), tracks: l }); return l; }
@@ -1317,7 +1325,8 @@ async function buildArtistMix(weights, n = 50, exclude = new Set(), opts = {}) {
   for (let i = 0; i < chosen.length; i++) {
     const [name, w] = chosen[i];
     const list = shuffleArr(await artistPool(name, i < (opts.previewArtists ?? 6)).catch(() => [])).filter(t => !exclude.has(t.id));
-    list.sort((a, b) => (T.heard[a.id] ? 1 : 0) - (T.heard[b.id] ? 1 : 0));
+    const score = t => (T.heard[t.id] ? 2 : 0) - (isNew(t) && Math.random() < 0.7 ? 1 : 0);
+    list.sort((a, b) => score(a) - score(b));
     if (list.length) pools.push([name, w, list]);
   }
   const out = []; let last = '';
@@ -1365,6 +1374,40 @@ async function topUpArtistStation() {
   catch { } finally { S._topUp = false; }
   return true;
 }
+const NEW_DAYS = 45;
+const isNew = t => { const d = Date.parse(t?.released || ''); return d > 0 && Date.now() - d < NEW_DAYS * 86400e3; };
+// Newest songs by one artist from Apple's catalog (artist lookup sorted by release date)
+function artistLatest(name) {
+  const run = async () => {
+    const k = 'itl:' + name.toLowerCase(); const c = await DB.get('meta', k);
+    if (c && (Date.now() - c.at < 12 * 3600e3 || !online())) return c.tracks.map(reuse);
+    if (!online()) return [];
+    let id = (c && c.id) || 0;
+    if (!id) { const cached = await DB.get('meta', 'itn:' + name.toLowerCase()); id = cached?.tracks?.find(t => t.itArtist)?.itArtist || 0; }
+    const wait = itLast + 2200 - Date.now(); if (wait > 0) await sleep(wait); itLast = Date.now();
+    try {
+      if (!id) { const l = (await itunes(name, 5)).filter(t => norm(t.artist) === norm(name)); id = l[0]?.itArtist || 0; if (!id) { await DB.put('meta', k, { at: Date.now(), id: 0, tracks: [] }); return []; } await sleep(2200); itLast = Date.now(); }
+      const r = await fetch(`https://itunes.apple.com/lookup?id=${id}&entity=song&sort=recent&limit=15`); if (!r.ok) throw new Error('iTunes ' + r.status);
+      const l = (await r.json()).results.filter(x => x.wrapperType === 'track' && x.previewUrl).map(fromItunes);
+      await DB.put('meta', k, { at: Date.now(), id, tracks: l }); return l;
+    } catch { return (c?.tracks || []).map(reuse); }
+  };
+  const p = itChain.then(run, run); itChain = p.catch(() => { }); return p;
+}
+// Everything new from the artists you play: SoundCloud uploads, Apple releases, Audius uploads. Checked every few hours.
+async function yourNewReleases(force) {
+  if (!force && S.yourNew && Date.now() - S.yourNew.at < 3 * 3600e3) return S.yourNew.list;
+  const names = [...new Set([...G.stations, ...tasteWeights().map(x => x[0])])].slice(0, 24);
+  const out = [];
+  (await harvestSoundCloud(8).catch(() => [])).forEach(t => isNew(t) && out.push(t));
+  for (const n of names) { (await artistLatest(n).catch(() => [])).forEach(t => isNew(t) && out.push(t)); }
+  (await followNew().catch(() => [])).forEach(t => out.push(t));
+  const seen = new Set();
+  const list = out.filter(t => { const k = norm(t.artist).split(' ')[0] + '|' + norm(t.title); if (seen.has(k) || seen.has(t.id)) return false; seen.add(k); seen.add(t.id); return true; })
+    .sort((a, b) => Date.parse(b.released || 0) - Date.parse(a.released || 0));
+  S.yourNew = { at: Date.now(), list }; await DB.put('meta', 'yourNew', S.yourNew); return list;
+}
+const newSub = t => `${t.src === 'preview' ? 'Preview · ' : t.src === 'sctrack' ? 'SoundCloud · ' : ''}${t.artist} · ${ago(Date.parse(t.released))}`;
 function stationsShelf() {
   if (!G.stations.length) return '';
   return `<div class="section"><div class="section-head"><h2>Your stations</h2></div><div class="shelf">${G.stations.map(n => { const pg = scPageFor(n); return cardHTML('station', { n }, artBox(online() ? pg?.artUrl : '', n, '', true), n, 'Station', true); }).join('')}</div></div>`;
