@@ -1,6 +1,6 @@
 /* Tonebox 0.1.0 — an ad-free music player. Your files, the Audius catalog, live radio. */
 'use strict';
-const VERSION = '0.7.0';
+const VERSION = '0.7.1';
 const APP = 'tonebox';
 const AUD = 'https://api.audius.co/v1';
 const RADIO = 'https://de1.api.radio-browser.info/json';
@@ -1265,6 +1265,7 @@ async function scPlay(t) {
     SCW.player.load(t.url, { auto_play: true, visual: true, show_comments: false, hide_related: true, callback: () => { SCW.player.getDuration(d => { SCW.dur = d / 1000; updateProgress(); }); SCW.player.play(); } });
   }
   SCW.pos = 0; SCW.dur = t.duration || 0;
+  const want = t.id; setTimeout(() => { if (S.current?.id === want && !SCW.playing) toast('Tap the orange play button on the artwork to start SoundCloud.', 5000); }, 5000);
 }
 function scStop() { if (SCW.player) { try { SCW.player.pause(); } catch { } } SCW.playing = false; npEl.classList.remove('sc-on'); const b = $('#npSc'); if (b) b.hidden = true; }
 const isSc = () => S.current && S.current.src === 'sctrack';
