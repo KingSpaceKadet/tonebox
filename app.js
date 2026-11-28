@@ -1,6 +1,6 @@
 /* Tonebox 0.1.0 — an ad-free music player. Your files, the Audius catalog, live radio. */
 'use strict';
-const VERSION = '0.4.2';
+const VERSION = '0.5.0';
 const APP = 'tonebox';
 const AUD = 'https://api.audius.co/v1';
 const RADIO = 'https://de1.api.radio-browser.info/json';
@@ -86,7 +86,7 @@ const S = {
   sleepAt: null, sleepEndOfTrack: false,
   ctx: {}, dl: [], dlBusy: false, dlNow: null,
   explore: { genre: 'All', q: '', mode: 'tracks' }, radio: { tag: 'Top', q: '' },
-  colorCache: new Map(), follows: new Map(), newCache: null,
+  colorCache: new Map(), follows: new Map(), newCache: null, sc: new Map(),
 };
 const audio = $('#audio');
 const getT = id => S.tracks.get(id) || S.cat.get(id);
@@ -103,6 +103,7 @@ async function loadAll() {
   if (prefs) { S.shuffle = !!prefs.shuffle; S.repeat = prefs.repeat || 'off'; S.carLyrics = !!prefs.carLyrics; }
   ((await DB.get('meta', 'follows')) || []).forEach(a => S.follows.set(String(a.id), a));
   await loadTaste();
+  ((await DB.get('meta', 'soundcloud')) || []).forEach(x => S.sc.set(x.id, x));
 }
 const saveTrack = t => DB.put('tracks', t.id, t).catch(e => console.warn(e));
 const savePrefs = () => DB.put('meta', 'prefs', { shuffle: S.shuffle, repeat: S.repeat, carLyrics: !!S.carLyrics }).catch(() => {});
@@ -303,7 +304,7 @@ document.addEventListener('click', () => {
 async function sourceFor(t) {
   if (S.offline.has(t.id)) { const b = await DB.get('files', t.id); if (b) return URL.createObjectURL(b); }
   if (t.src === 'audius') return online() ? streamUrl(t) : null;
-  if (t.src === 'radio') return online() ? t.url : null;
+  if (t.src === 'radio' || t.src === 'preview') return online() ? t.url : null;
   return null;
 }
 function playList(ids, start = 0, ctxName = '', opts = {}) {
@@ -492,6 +493,7 @@ V.home = async () => {
   const smarts = [...S.playlists.values()].filter(p => p.smart);
   if (smarts.length) html += `<div class="section"><div class="section-head"><h2>Your mood mixes</h2></div><div class="shelf">${smarts.map(p => cardHTML('nav', { v: 'playlist', id: p.id }, getT(p.ids[0]) ? artHTML(getT(p.ids[0]), '') : artBox('', p.name, ''), p.name, `${p.ids.length} songs · updated ${p.smart.updatedAt ? ago(p.smart.updatedAt) : 'soon'}`)).join('')}</div></div>`;
   if (S.follows.size) html += `<div class="section" id="homeNew"><div class="section-head"><h2>New from artists you follow</h2><button data-a="nav" data-v="following">See all</button></div>${online() ? '<div class="spinner"></div>' : '<p class="muted">Connect to check for new releases.</p>'}</div>`;
+  if (online() && Object.keys(T.artists).some(k => k.startsWith('n:'))) html += `<div class="section" id="homePrev"><div class="section-head"><h2>Previews from your artists</h2></div><div class="spinner"></div></div>`;
   if (online()) html += `<div class="section" id="homeFresh"><div class="section-head"><h2>Fresh releases</h2><button data-a="tab" data-tab="explore">More</button></div><div class="spinner"></div></div>`;
   html += `<div class="section" id="homeTrending"><div class="section-head"><h2>Trending this week</h2><button data-a="tab" data-tab="explore">See all</button></div>${online() ? '<div class="spinner"></div>' : '<p class="muted">You’re offline. Your saved songs still play.</p>'}</div>`;
   if (added.length) html += `<div class="section"><div class="section-head"><h2>Recently added</h2><button data-a="nav" data-v="songs">See all</button></div>${rowsHTML(added.slice(0, 5), 'Recently added')}</div>`;
@@ -500,6 +502,7 @@ V.home = async () => {
     if (!online()) return;
     refreshForYou().then(p => { const el = $('#fyBasis'); if (el && p) el.textContent = `${p.ids.length} songs picked from ${p.smart.basis || 'your listening'}`; });
     refreshAllSmart();
+    lovedArtistPreviews().then(l => { const el = $('#homePrev'); if (el) el.querySelector('.spinner')?.replaceWith(Object.assign(document.createElement('div'), { innerHTML: l.length ? previewRows(l.slice(0, 8), 'Previews from your artists') + '<p class="muted small">30-second previews from Apple. Tap ••• to buy the full song.</p>' : '<p class="muted">No previews found.</p>' })); markRows(); }).catch(() => { const el = $('#homePrev'); if (el) el.remove(); });
     followNew().then(l => { const el = $('#homeNew'); if (el) el.querySelector('.spinner')?.replaceWith(Object.assign(document.createElement('div'), { innerHTML: l.length ? rowsHTML(l.slice(0, 6), 'New from artists you follow') : '<p class="muted">No new releases from the artists you follow in the last two months.</p>' })); markRows(); }).catch(() => { });
     freshPicks().then(l => { const el = $('#homeFresh'); if (el) el.querySelector('.spinner')?.replaceWith(Object.assign(document.createElement('div'), { className: 'shelf', innerHTML: l.slice(0, 16).map(t => { const k = ctxKey(l.map(x => x.id), 'Fresh releases'); return `<button class="card" data-a="playCtx" data-k="${k}" data-i="${l.indexOf(t)}">${artHTML(t, '')}<b>${esc(t.title)}</b><small>${esc(t.artist)}</small></button>`; }).join('') })); }).catch(() => { const el = $('#homeFresh'); if (el) el.remove(); });
     try { const list = audTracks(await aud('/tracks/trending', { time: 'week', limit: 30 })); const el = $('#homeTrending'); if (el) el.innerHTML = `<div class="section-head"><h2>Trending this week</h2><button data-a="tab" data-tab="explore">See all</button></div>${rowsHTML(list.slice(0, 8), 'Trending this week')}`; }
@@ -514,7 +517,7 @@ V.explore = async () => {
     <form class="search" id="exForm" role="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg><input id="exQ" type="search" placeholder="Songs, artists, playlists" value="${esc(ex.q)}" enterkeyhint="search" autocomplete="off"></form>`;
   if (!online()) return { title: 'Explore', html: html + `<div class="empty">${I.note}<p>You’re offline. Explore needs the internet.<br>Your library and saved songs still play.</p><button class="btn" data-a="tab" data-tab="library">Open library</button></div></div>` };
   if (ex.q) {
-    html += `<div class="seg" role="tablist">${['tracks', 'playlists', 'artists'].map(m => `<button data-a="exMode" data-m="${m}" class="${ex.mode === m ? 'on' : ''}">${m[0].toUpperCase() + m.slice(1)}</button>`).join('')}</div><div id="exRes"><div class="spinner"></div></div>`;
+    html += `<div class="seg" role="tablist">${[['tracks', 'Songs'], ['previews', 'Big artists'], ['playlists', 'Playlists'], ['artists', 'Artists']].map(([m, l]) => `<button data-a="exMode" data-m="${m}" class="${ex.mode === m ? 'on' : ''}">${l}</button>`).join('')}</div><div id="exRes"><div class="spinner"></div></div>`;
   } else {
     html += `<div class="chips">${GENRES.map(g => `<button class="chip ${ex.genre === g ? 'on' : ''}" data-a="genre" data-g="${esc(g)}">${esc(g)}</button>`).join('')}</div>
       <div class="section"><div class="section-head"><h2>Browse by mood</h2><button data-a="newMoodPl">Make a mood playlist</button></div>${moodCards(MOODS)}</div>
@@ -530,6 +533,7 @@ V.explore = async () => {
       if (ex.q) {
         const el = $('#exRes');
         if (ex.mode === 'tracks') { const list = audTracks(await aud('/tracks/search', { query: ex.q, limit: 40 })); const own = libTracks().filter(t => t.src === 'local' && (t.title + ' ' + t.artist + ' ' + t.album).toLowerCase().includes(ex.q.toLowerCase())); el.innerHTML = (own.length ? `<div class="section"><div class="section-head"><h2>In your files</h2></div>${rowsHTML(own, 'Search')}</div>` : '') + (list.length ? rowsHTML(list, `“${ex.q}”`) : `<div class="empty">No songs found for “${esc(ex.q)}”.</div>`); }
+        else if (ex.mode === 'previews') { const list = await itunes(ex.q, 40); el.innerHTML = list.length ? `<p class="muted small">30-second previews from Apple. Tap ••• to buy a song you want to keep and add the file to Tonebox.</p>${previewRows(list, `“${ex.q}” previews`)}` : `<div class="empty">No previews found for “${esc(ex.q)}”.</div>`; }
         else if (ex.mode === 'playlists') { const pls = (await aud('/playlists/search', { query: ex.q, limit: 30 })).filter(p => !p.is_private); el.innerHTML = pls.length ? `<div class="grid">${pls.map(p => cardHTML('apl', { id: p.id }, artBox(p.artwork?.['480x480'], p.playlist_name, ''), p.playlist_name, (p.is_album ? 'Album · ' : '') + (p.user?.name || ''))).join('')}</div>` : '<div class="empty">No playlists found.</div>'; }
         else { const us = await aud('/users/search', { query: ex.q, limit: 30 }); el.innerHTML = us.length ? `<div class="grid">${us.map(u => cardHTML('artist', { id: u.id }, artBox(u.profile_picture?.['480x480'] || u.profile_picture?.['150x150'], u.name, '', true), u.name, `${(u.follower_count || 0).toLocaleString()} followers`)).join('')}</div>` : '<div class="empty">No artists found.</div>'; }
         markRows(); return;
@@ -602,7 +606,7 @@ function stationRows(list) {
 
 V.library = async () => {
   const lib = libTracks(); const pls = [...S.playlists.values()].sort((a, b) => b.createdAt - a.createdAt);
-  const nav = [['playlists', I.list, 'Playlists', pls.length], ['artists', I.user, 'Artists', new Set(lib.map(t => t.albumArtist || t.artist)).size], ['albums', I.disc, 'Albums', albumsOf(lib).length], ['songs', I.note, 'Songs', lib.length], ['loved', I.heart, 'Loved', lib.filter(t => t.loved).length], ['downloads', I.dl, 'Saved offline', lib.filter(t => S.offline.has(t.id)).length], ['following', I.user, 'Following', S.follows.size]];
+  const nav = [['playlists', I.list, 'Playlists', pls.length], ['artists', I.user, 'Artists', new Set(lib.map(t => t.albumArtist || t.artist)).size], ['albums', I.disc, 'Albums', albumsOf(lib).length], ['songs', I.note, 'Songs', lib.length], ['loved', I.heart, 'Loved', lib.filter(t => t.loved).length], ['downloads', I.dl, 'Saved offline', lib.filter(t => S.offline.has(t.id)).length], ['following', I.user, 'Following', S.follows.size], ['soundcloud', I.note, 'SoundCloud', S.sc.size]];
   const recent = lib.slice().sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0)).slice(0, 10);
   const html = `<div class="view"><div class="list">${nav.map(([v, ic, label, n]) => `<button class="row nav-row" data-a="nav" data-v="${v}">${ic}<span class="txt"><b>${label}</b></span><span class="dur">${n}</span>${I.chev}</button>`).join('')}</div>
     <div class="btn-row"><button class="btn" data-a="import">${I.folder} Add music files</button><button class="btn" data-a="newPlaylist">${I.plus} New playlist</button><button class="btn" data-a="newMoodPl">${I.spark} Mood playlist</button><button class="btn" data-a="appleImport">${I.note} Import Apple Music</button></div>
@@ -1092,6 +1096,49 @@ function appleSheet() {
     <div class="btn-row"><button class="btn" data-a="closeSheet">Cancel</button><button class="btn primary" data-a="pickApple">Choose files</button></div>`);
 }
 
+/* ---------- 30-second previews from Apple's public iTunes Search ---------- */
+async function itunes(term, limit = 25) {
+  const r = await fetch(`https://itunes.apple.com/search?media=music&entity=song&limit=${limit}&term=${encodeURIComponent(term)}`);
+  if (!r.ok) throw new Error('iTunes ' + r.status);
+  return (await r.json()).results.filter(x => x.previewUrl).map(x => {
+    const id = 'p:' + x.trackId; if (S.tracks.has(id)) return S.tracks.get(id);
+    const t = { id, src: 'preview', title: x.trackName, artist: x.artistName, album: x.collectionName || '', genre: x.primaryGenreName || '', duration: 30, url: x.previewUrl, artUrl: (x.artworkUrl100 || '').replace('100x100bb', '600x600bb'), link: x.trackViewUrl, price: x.trackPrice > 0 ? `${x.currency === 'USD' ? '$' : ''}${x.trackPrice}` : '' };
+    S.cat.set(id, t); return t;
+  });
+}
+const previewRows = (list, name) => rowsHTML(list, name, { sub: t => `Preview · ${t.artist}` });
+async function lovedArtistPreviews() {
+  const names = topOf(T.artists, 8, v => v.w).filter(x => !x[2].id).map(x => x[2].name).slice(0, 6);
+  if (!names.length) return [];
+  const res = await Promise.allSettled(names.map(n => itunes(n, 6)));
+  const out = []; res.forEach(r => r.status === 'fulfilled' && out.push(...r.value.slice(0, 4)));
+  return shuffleArr(out);
+}
+
+/* ---------- SoundCloud links through SoundCloud's own embedded player ---------- */
+async function addSoundCloud(url) {
+  url = url.trim();
+  if (!/^https:\/\/(www\.|m\.|on\.)?soundcloud\.com\//i.test(url)) return toast('That isn’t a SoundCloud link. Copy it from Share in the SoundCloud app.');
+  try {
+    const r = await fetch('https://soundcloud.com/oembed?format=json&url=' + encodeURIComponent(url));
+    if (!r.ok) throw new Error(r.status);
+    const j = await r.json();
+    const id = 's:' + hash(url);
+    const it = { id, src: 'soundcloud', url, title: (j.title || 'SoundCloud').replace(/ by [^]+$/, ''), artist: j.author_name || '', artUrl: j.thumbnail_url || '', addedAt: Date.now() };
+    S.sc.set(id, it); await DB.put('meta', 'soundcloud', [...S.sc.values()]);
+    toast('Added to SoundCloud.'); return it;
+  } catch { toast('SoundCloud couldn’t find that link, or it’s private.'); }
+}
+V.soundcloud = async ({ play }) => {
+  const list = [...S.sc.values()].sort((a, b) => b.addedAt - a.addedAt);
+  const cur = play ? S.sc.get(play) : null;
+  const embed = cur ? `<div class="sc-frame"><iframe title="SoundCloud player" allow="autoplay; encrypted-media" src="https://w.soundcloud.com/player/?url=${encodeURIComponent(cur.url)}&auto_play=true&visual=true&show_comments=false&hide_related=true"></iframe></div>` : '';
+  return { title: 'SoundCloud', html: `<div class="view">${embed}
+    <div class="btn-row"><button class="btn primary" data-a="scAdd">${I.plus} Add a SoundCloud link</button></div>
+    ${list.length ? `<div class="list">${list.map(s => `<div class="row ${cur?.id === s.id ? 'playing' : ''}"><button class="row-main" data-a="scPlay" data-id="${esc(s.id)}">${artBox(online() ? s.artUrl : '', s.title, 'md')}<span class="txt"><b>${esc(s.title)}</b><small>${esc(s.artist)}</small></span></button><button class="icon-btn" data-a="scDel" data-id="${esc(s.id)}" aria-label="Remove">${I.x}</button></div>`).join('')}</div>` : `<div class="empty">${I.note}<p>In the SoundCloud app, open a song or playlist, tap Share, then Copy link, and add it here.</p></div>`}
+    <p class="credit">Plays in SoundCloud’s own player. It needs the internet, stops if you leave this page, and SoundCloud decides what’s free to play.</p></div>` };
+};
+
 async function render() {
   S.ctx = {};
   const v = view(); const fn = V[v.v] || V.home;
@@ -1117,7 +1164,7 @@ function trackMenu(t, pl, pi) {
   if (pl) { h += act('mMove', I.up, 'Move up', { pl, pi, d: -1 }) + act('mMove', I.dn, 'Move down', { pl, pi, d: 1 }) + act('mRmPl', I.x, 'Remove from this playlist', { pl, pi }); }
   h += t.src === 'audius' ? act('mArtist', I.user, 'Go to artist', { id: t.artistId }) : act('artistLocal', I.user, 'Go to artist', { name: t.albumArtist || t.artist });
   if (t.src === 'local' && t.album) h += act('album', I.disc, 'Go to album', { key: ((t.albumArtist || t.artist) + '|' + t.album).toLowerCase() });
-  if (t.link) h += `<a class="act" href="${esc(t.link)}" target="_blank" rel="noopener">${I.ext}<span>Open on Audius</span></a>`;
+  if (t.link) h += `<a class="act" href="${esc(t.link)}" target="_blank" rel="noopener">${I.ext}<span>${t.src === 'preview' ? `Buy the full song${t.price ? ' (' + esc(t.price) + ')' : ''} on iTunes` : 'Open on Audius'}</span></a>`;
   if (inLib) h += act('mRemove', I.trash, t.src === 'local' ? 'Delete from Tonebox' : 'Remove from library', { id: t.id }, 'danger');
   openSheet(h);
 }
@@ -1201,6 +1248,9 @@ const A = {
   plRename: d => { const p = S.playlists.get(d.id); inputSheet('Rename playlist', p.name, 'Save', async name => { p.name = name; await savePl(p); render(); }); },
   plDelete: d => { const p = S.playlists.get(d.id); confirmSheet(`Delete “${p.name}”?`, 'The songs stay in your library.', 'Delete', async () => { S.playlists.delete(p.id); await DB.del('playlists', p.id); back(); toast('Playlist deleted.'); }); },
   mood: d => go({ v: 'mood', k: d.k }),
+  scAdd: () => inputSheet('Paste a SoundCloud link', '', 'Add', async url => { const it = await addSoundCloud(url); if (it) { audio.pause(); S.stack[S.stack.length - 1] = { v: 'soundcloud', play: it.id }; render(); } }),
+  scPlay: d => { audio.pause(); S.stack[S.stack.length - 1] = { v: 'soundcloud', play: d.id }; render(); $('#main').scrollTop = 0; },
+  scDel: async d => { S.sc.delete(d.id); await DB.put('meta', 'soundcloud', [...S.sc.values()]); render(); },
   lyrics: () => toggleLyrics(),
   lyrSeek: d => { const l = LY.lines[+d.i]; if (l) { audio.currentTime = l.t; LY.userScroll = false; if (audio.paused) audio.play().catch(() => { }); } },
   carToggle: () => { S.carLyrics = !S.carLyrics; savePrefs(); closeSheet(); if (S.carLyrics) { loadLyricsFor(S.current); syncLyric(true); toast('The current lyric line now shows on CarPlay and the lock screen.'); } else { if (S.current) setMediaSession(S.current); toast('Car and lock screen show the song title again.'); } },
