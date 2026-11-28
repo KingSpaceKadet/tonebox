@@ -951,7 +951,7 @@ function toggleLyrics(on = !LY.show) {
 (() => { const el = $('#npLyrics'); let tm; el.addEventListener('scroll', () => { if (!el._auto) { LY.userScroll = true; clearTimeout(tm); tm = setTimeout(() => { LY.userScroll = false; }, 3500); } }, { passive: true }); el.addEventListener('touchstart', () => { LY.userScroll = true; }, { passive: true }); })();
 
 /* ---------- Apple Music import (from your own exported files) ---------- */
-const APPLE_GENRE = { 'hip-hop/rap': 'Hip-Hop/Rap', 'hip hop': 'Hip-Hop/Rap', 'rap': 'Hip-Hop/Rap', 'r&b/soul': 'R&B/Soul', 'r&b': 'R&B/Soul', 'soul': 'R&B/Soul', 'pop': 'Pop', 'k-pop': 'Pop', 'alternative': 'Alternative', 'indie pop': 'Alternative', 'rock': 'Rock', 'hard rock': 'Rock', 'metal': 'Metal', 'electronic': 'Electronic', 'electronica': 'Electronic', 'dance': 'House', 'house': 'House', 'techno': 'Techno', 'ambient': 'Ambient', 'jazz': 'Jazz', 'classical': 'Classical', 'country': 'Country', 'latin': 'Latin', 'urbano latino': 'Latin', 'reggaeton': 'Latin', 'reggae': 'Reggae', 'dancehall': 'Dancehall', 'soundtrack': 'Soundtrack', 'singer/songwriter': 'Acoustic', 'folk': 'Folk', 'blues': 'Blues', 'funk': 'Funk', 'afrobeats': 'World', 'worldwide': 'World', 'world': 'World', 'lo-fi': 'Lo-Fi', 'trap': 'Trap' };
+const APPLE_GENRE = { 'hip-hop/rap': 'Hip-Hop/Rap', 'hip hop': 'Hip-Hop/Rap', 'rap': 'Hip-Hop/Rap', 'r&b/soul': 'R&B/Soul', 'r&b': 'R&B/Soul', 'soul': 'R&B/Soul', 'pop': 'Pop', 'k-pop': 'Pop', 'alternative': 'Alternative', 'indie pop': 'Alternative', 'rock': 'Rock', 'hard rock': 'Rock', 'metal': 'Metal', 'electronic': 'Electronic', 'electronica': 'Electronic', 'dance': 'House', 'house': 'House', 'techno': 'Techno', 'ambient': 'Ambient', 'jazz': 'Jazz', 'classical': 'Classical', 'country': 'Country', 'latin': 'Latin', 'urbano latino': 'Latin', 'reggaeton': 'Latin', 'reggae': 'Reggae', 'dancehall': 'Dancehall', 'soundtrack': 'Soundtrack', 'singer/songwriter': 'Acoustic', 'folk': 'Folk', 'blues': 'Blues', 'funk': 'Funk', 'afrobeats': 'World', 'worldwide': 'World', 'world': 'World', 'lo-fi': 'Lo-Fi', 'trap': 'Trap', 'arabic': 'World', 'khaleeji': 'World', 'rai': 'World', 'hip-hop': 'Hip-Hop/Rap', 'drill': 'Hip-Hop/Rap', 'grime': 'Hip-Hop/Rap' };
 const mapGenre = g => { if (!g) return ''; const k = g.toLowerCase().trim(); return APPLE_GENRE[k] || Object.entries(APPLE_GENRE).find(([a]) => k.includes(a))?.[1] || ''; };
 function parseCSV(text) {
   const rows = []; let row = [], f = '', q = false;
@@ -989,6 +989,15 @@ async function parseAppleFile(file) {
   }
   if (name.endsWith('.json')) {
     let j; try { j = JSON.parse(text); } catch { return out; }
+    if (j && j.v === 1 && Array.isArray(j.songs)) { // Tonebox's own Apple Music export
+      const songs = j.songs.map(x => ({ title: x[0], artist: x[1], album: x[2], genre: x[3], loved: !!x[4], plays: 1, skips: 0 }));
+      (j.playlists || []).forEach(([pn, ids]) => { const list = ids.map(i => songs[i]).filter(Boolean); list.forEach(s => s.plays++); if (list.length) out.playlists.push({ name: pn, songs: list }); });
+      const rk = new Map(songs.map(s => [(s.title + '|' + s.artist).toLowerCase(), s]));
+      (j.recent || []).forEach(([t, a]) => { const s = rk.get((t + '|' + a).toLowerCase()); if (s) s.plays += 6; });
+      (j.heavy || []).forEach(h => songs.forEach(s => { if (h.artist && s.artist === h.artist) s.plays += 2; }));
+      out.songs = songs.filter(s => s.plays > 1 || s.loved || j.songs.length < 4000);
+      return out;
+    }
     (Array.isArray(j) ? j : j.tracks || []).forEach(t => { const s = { title: t.Title || t['Song Name'] || t.Name || '', artist: t.Artist || t['Artist Name'] || '', album: t.Album || '', genre: t.Genre || t['Genre Name'] || '', plays: +(t['Play Count'] || t.playCount || 0), skips: +(t['Skip Count'] || 0), loved: /love|like/i.test(String(t['Track Like Rating'] || t['Rating'] || '')) }; if (s.title) out.songs.push(s); });
     return out;
   }
@@ -1015,7 +1024,12 @@ async function parseAppleFile(file) {
   return out;
 }
 const norm = s => (s || '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/\(.*?\)|\[.*?\]/g, '').replace(/feat\.?.*$|ft\..*$/, '').replace(/[^a-z0-9]+/g, ' ').trim();
+const matchCache = new Map();
 async function matchOnAudius(s) {
+  const ck = (s.title + '|' + s.artist).toLowerCase(); if (matchCache.has(ck)) return matchCache.get(ck);
+  const r = await matchOnAudius2(s); matchCache.set(ck, r); return r;
+}
+async function matchOnAudius2(s) {
   try {
     const list = audTracks(await aud('/tracks/search', { query: `${s.artist} ${lyricQuery(s).title}`, limit: 8 }));
     const nt = norm(s.title), na = norm(s.artist);
@@ -1044,13 +1058,13 @@ async function importApple(files) {
   // 2) find your top artists on Audius so For You can use them
   let found = 0;
   if (online()) await pool(top.slice(0, 25), 4, async a => {
-    try { const us = await aud('/users/search', { query: a.name, limit: 5 }); const u = (us || []).find(x => norm(x.name) === norm(a.name) && (x.track_count || 0) > 0); if (u) { const k = 'n:' + a.name; T.artists['a:' + u.id] = { name: u.name, id: u.id, w: T.artists[k].w }; delete T.artists[k]; found++; } } catch { }
+    try { const us = await aud('/users/search', { query: a.name, limit: 5 }); const u = (us || []).find(x => norm(x.name) === norm(a.name) && (x.track_count || 0) > 0 && (x.is_verified || (x.follower_count || 0) > 2000)); if (u) { const k = 'n:' + a.name; T.artists['a:' + u.id] = { name: u.name, id: u.id, w: T.artists[k].w }; delete T.artists[k]; found++; } } catch { }
   });
   saveTaste();
   // 3) rebuild playlists with whatever exists on Audius
   let made = 0, matched = 0, total = 0;
-  if (online()) for (const p of all.playlists.slice(0, 15)) {
-    const songs = p.songs.slice(0, 80); total += songs.length;
+  if (online()) for (const p of all.playlists.slice(0, 30)) {
+    const songs = p.songs.slice(0, 40); total += songs.length;
     toast(`Matching “${p.name}”…`, 20000);
     const hits = (await pool(songs, 4, matchOnAudius)).filter(Boolean);
     matched += hits.length;
