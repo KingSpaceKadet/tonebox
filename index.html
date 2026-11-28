@@ -63,7 +63,7 @@
         <div class="np-ctx"><small>Playing from</small><b id="npCtx">Library</b></div>
         <button class="icon-btn" data-a="moreCurrent" aria-label="More options"><svg viewBox="0 0 24 24"><circle class="fill" cx="5" cy="12" r="1.6"/><circle class="fill" cx="12" cy="12" r="1.6"/><circle class="fill" cx="19" cy="12" r="1.6"/></svg></button>
       </div>
-      <div class="np-art-wrap"><div class="art xl" id="npArt"></div><div class="np-lyrics" id="npLyrics" aria-live="off"></div></div>
+      <div class="np-art-wrap"><div class="art xl" id="npArt"></div><div class="np-lyrics" id="npLyrics" aria-live="off"></div><div class="np-sc" id="npSc" hidden></div></div>
       <div class="np-meta">
         <div class="np-titles"><h2 id="npTitle"></h2><button class="link" id="npArtist" data-a="npArtist"></button></div>
         <button class="icon-btn love" id="npLove" data-a="loveCurrent" aria-label="Love"></button>
@@ -96,6 +96,7 @@
   <div id="toast" role="status" aria-live="polite"></div>
   <input type="file" id="appleIn" multiple hidden>
   <input type="file" id="scIn" hidden>
+  <div id="scHarvest" aria-hidden="true"></div>
   <input type="file" id="fileIn" accept="audio/*,.mp3,.m4a,.aac,.wav,.flac,.ogg,.opus" multiple hidden>
 </div>
 <audio id="audio" preload="auto" playsinline></audio>

@@ -1,6 +1,6 @@
 /* Tonebox 0.1.0 — an ad-free music player. Your files, the Audius catalog, live radio. */
 'use strict';
-const VERSION = '0.5.1';
+const VERSION = '0.6.0';
 const APP = 'tonebox';
 const AUD = 'https://api.audius.co/v1';
 const RADIO = 'https://de1.api.radio-browser.info/json';
@@ -320,6 +320,8 @@ function playList(ids, start = 0, ctxName = '', opts = {}) {
 async function loadIndex(i, autoplay) {
   const id = S.queue[i]; const t = getT(id); if (!t) return;
   S.qi = i; S.current = t; S.counted = false;
+  if (t.src === 'sctrack') { if (!online()) { toast('SoundCloud songs need the internet.'); return i + 1 < S.queue.length ? loadIndex(i + 1, autoplay) : undefined; } scPlay(t); updateNowPlaying(); setMediaSession(t); markRows(); topUpStation(); return; }
+  scStop();
   const src = await sourceFor(t);
   if (S.current !== t) return;
   if (!src) { toast('This song is not saved for offline.'); if (S.queue.length > 1 && i + 1 < S.queue.length) return loadIndex(i + 1, autoplay); return; }
@@ -329,18 +331,19 @@ async function loadIndex(i, autoplay) {
   updateNowPlaying(); setMediaSession(t); markRows(); topUpStation();
   if (LY.show || S.carLyrics) loadLyricsFor(t);
 }
-function toggle() { if (!S.current) { const ids = [...S.tracks.values()].filter(isPlayable).map(t => t.id); return playList(ids, 0, 'Your library', { shuffle: true, random: true }); } audio.paused ? audio.play().catch(() => { }) : audio.pause(); }
+function toggle() { if (isSc()) { SCW.playing ? SCW.player.pause() : SCW.player.play(); return; } if (!S.current) { const ids = [...S.tracks.values()].filter(isPlayable).map(t => t.id); return playList(ids, 0, 'Your library', { shuffle: true, random: true }); } audio.paused ? audio.play().catch(() => { }) : audio.pause(); }
 function next(auto) {
   if (!S.queue.length) return;
-  if (!auto && S.current && S.current.src !== 'radio' && audio.currentTime < 25 && (S.current.duration || 0) > 60) learn(S.current, -2, 'skip');
+  if (!auto && S.current && S.current.src !== 'radio' && (isSc() ? SCW.pos : audio.currentTime) < 25 && (S.current.duration || 0) > 60) learn(S.current, -2, 'skip');
   if (S.current?.src === 'radio' && S.queue.length === 1) return;
-  if (auto && S.repeat === 'one') { audio.currentTime = 0; audio.play(); return; }
+  if (auto && S.repeat === 'one') { if (isSc()) { SCW.player.seekTo(0); SCW.player.play(); return; } audio.currentTime = 0; audio.play(); return; }
   let i = S.qi + 1;
   if (i >= S.queue.length) { if (S.repeat === 'all' || !auto) i = 0; else { audio.pause(); audio.currentTime = 0; updatePlayState(); return; } }
   loadIndex(i, true);
 }
 function prev() {
-  if (audio.currentTime > 3 || S.qi <= 0 && S.repeat !== 'all') { audio.currentTime = 0; return; }
+  if (isSc() && (SCW.pos > 3 || S.qi <= 0)) { SCW.player.seekTo(0); return; }
+  if (!isSc() && (audio.currentTime > 3 || S.qi <= 0 && S.repeat !== 'all')) { audio.currentTime = 0; return; }
   loadIndex(S.qi - 1 < 0 ? S.queue.length - 1 : S.qi - 1, true);
 }
 function setShuffle(on) {
@@ -378,7 +381,7 @@ function setMediaSession(t) {
   const src = artSrc(t);
   try {
     navigator.mediaSession.metadata = new MediaMetadata({ title: t.title, artist: t.artist, album: t.album || (t.src === 'radio' ? 'Live radio' : ''), artwork: src ? [{ src, sizes: '512x512', type: 'image/jpeg' }] : [{ src: 'icons/icon-512.png', sizes: '512x512', type: 'image/png' }] });
-    const h = { play: () => audio.play(), pause: () => audio.pause(), previoustrack: prev, nexttrack: () => next(false), seekto: d => { audio.currentTime = d.seekTime; }, seekbackward: () => { audio.currentTime = Math.max(0, audio.currentTime - 15); }, seekforward: () => { audio.currentTime += 15; } };
+    const h = { play: () => isSc() ? SCW.player.play() : audio.play(), pause: () => isSc() ? SCW.player.pause() : audio.pause(), previoustrack: prev, nexttrack: () => next(false), seekto: d => { audio.currentTime = d.seekTime; }, seekbackward: () => { audio.currentTime = Math.max(0, audio.currentTime - 15); }, seekforward: () => { audio.currentTime += 15; } };
     Object.entries(h).forEach(([k, f]) => { try { navigator.mediaSession.setActionHandler(k, t.src === 'radio' && /seek/.test(k) ? null : f); } catch { } });
   } catch (e) { console.warn(e); }
 }
@@ -386,7 +389,7 @@ function setMediaSession(t) {
 /* ---------- now playing UI ---------- */
 const npEl = $('#np');
 function updatePlayState() {
-  const playing = !audio.paused && S.current;
+  const playing = isSc() ? SCW.playing : (!audio.paused && S.current);
   $('#miniPlay').innerHTML = playing ? I.pause : I.play;
   $('#npPlay').innerHTML = playing ? I.pause : I.play;
   npEl.classList.toggle('paused', !playing);
@@ -394,7 +397,7 @@ function updatePlayState() {
 }
 function updateProgress() {
   const t = S.current; if (!t) return;
-  const d = isFinite(audio.duration) ? audio.duration : t.duration || 0, c = audio.currentTime || 0;
+  const d = isSc() ? (SCW.dur || t.duration || 0) : isFinite(audio.duration) ? audio.duration : t.duration || 0, c = isSc() ? SCW.pos : audio.currentTime || 0;
   const pct = d ? Math.min(100, c / d * 100) : 0;
   $('#miniBar').style.width = (t.src === 'radio' ? 100 : pct) + '%';
   if (!scrubbing) { const s = $('#scrub'); s.value = Math.round(pct * 10); s.style.setProperty('--p', pct + '%'); }
@@ -412,7 +415,7 @@ async function updateNowPlaying() {
   $('#npCtx').textContent = S.ctxName || (t.src === 'radio' ? 'Radio' : 'Library');
   const live = t.src === 'radio';
   $('#npScrubWrap').hidden = live; $('#npLive').hidden = !live;
-  $('#btnShuffle').hidden = live; $('#btnRepeat').hidden = live; $('#btnLyrics').hidden = live; if (live && LY.show) toggleLyrics(false);
+  $('#btnShuffle').hidden = live; $('#btnRepeat').hidden = live; $('#btnLyrics').hidden = live || t.src === 'sctrack'; if (t.src === 'sctrack' && LY.show) toggleLyrics(false); if (live && LY.show) toggleLyrics(false);
   $('#btnShuffle').classList.toggle('on', S.shuffle);
   const rb = $('#btnRepeat'); rb.classList.toggle('on', S.repeat !== 'off'); rb.classList.toggle('one', S.repeat === 'one');
   updateLove(); updateDlUI(); updatePlayState(); updateProgress();
@@ -433,7 +436,7 @@ setInterval(() => { if (S.sleepAt) updateSleep(); if (S.sleepAt && Date.now() >=
 let scrubbing = false;
 const scrub = $('#scrub');
 scrub.addEventListener('input', () => { scrubbing = true; const d = isFinite(audio.duration) ? audio.duration : S.current?.duration || 0; scrub.style.setProperty('--p', scrub.value / 10 + '%'); $('#tCur').textContent = fmt(d * scrub.value / 1000); });
-scrub.addEventListener('change', () => { const d = isFinite(audio.duration) ? audio.duration : 0; if (d) audio.currentTime = d * scrub.value / 1000; scrubbing = false; });
+scrub.addEventListener('change', () => { if (isSc()) { const d = SCW.dur || 0; if (d) SCW.player.seekTo(d * scrub.value); scrubbing = false; return; } const d = isFinite(audio.duration) ? audio.duration : 0; if (d) audio.currentTime = d * scrub.value / 1000; scrubbing = false; });
 function markRows() { const id = S.current?.id; $$('.row[data-id]').forEach(r => { r.classList.toggle('playing', r.dataset.id === id); const t = getT(r.dataset.id); r.classList.toggle('dim', !!t && !isPlayable(t)); const b = r.querySelector('.offbadge'); if (b) b.hidden = !(t && (S.offline.has(t.id) && t.src !== 'local')); }); }
 
 /* ---------- navigation ---------- */
@@ -835,7 +838,8 @@ async function refreshForYou(force) {
   if (p && !force && Date.now() - (p.smart.updatedAt || 0) < 6 * 3600e3) return p;
   if (S._fyBusy) return p; S._fyBusy = true;
   try {
-    const list = await buildForYou(50);
+    let list = await buildForYou(50);
+    try { const scPool = await harvestSoundCloud(); const picks = soundCloudPicks(scPool, Math.round(list.length * 0.4)); if (picks.length) { const mixed = []; let k = 0; list.forEach((t, i) => { mixed.push(t); if (i % 2 === 1 && k < picks.length) mixed.push(picks[k++]); }); while (k < picks.length) mixed.push(picks[k++]); list = mixed; } } catch (e) { console.warn(e); }
     if (list.length) {
       if (!p) p = await newPlaylist(FY_NAME, [], { smart: { kind: 'foryou', updatedAt: 0 } });
       p.ids = list.map(t => t.id); p.smart.updatedAt = Date.now(); p.smart.basis = tasteSummary(); await savePl(p);
@@ -847,7 +851,7 @@ async function refreshForYou(force) {
 async function topUpStation() {
   if (S.ctxName !== FY_NAME || S._topUp || !online() || S.qi < S.queue.length - 3) return;
   S._topUp = true;
-  try { const more = await buildForYou(20, new Set(S.queue)); more.forEach(t => S.queue.push(t.id)); } catch { } finally { S._topUp = false; }
+  try { const more = await buildForYou(14, new Set(S.queue)); const sc = soundCloudPicks((await harvestSoundCloud()).filter(t => !S.queue.includes(t.id)), 6); more.forEach((t, i) => { S.queue.push(t.id); if (i % 2 === 1 && sc.length) S.queue.push(sc.shift().id); }); } catch { } finally { S._topUp = false; }
 }
 function tasteSheet() {
   const a = topOf(T.artists, 8, v => v.w), g = topOf(T.genres, 8), m = topOf(T.moods, 6);
@@ -1157,6 +1161,83 @@ V.soundcloud = async ({ play }) => {
     <p class="credit">Plays in SoundCloud’s own player. It needs the internet, stops if you leave this page, and SoundCloud decides what’s free to play.</p></div>` };
 };
 
+/* ---------- SoundCloud songs inside the queue (SoundCloud's official Widget API) ---------- */
+const SCW = { ready: null, player: null, harvester: null, playing: false, pos: 0, dur: 0 };
+function scApi() {
+  if (SCW.ready) return SCW.ready;
+  SCW.ready = new Promise((res, rej) => { if (window.SC && SC.Widget) return res(); const s = document.createElement('script'); s.src = 'https://w.soundcloud.com/player/api.js'; s.onload = () => res(); s.onerror = () => { SCW.ready = null; rej(new Error('SoundCloud player could not load')); }; document.head.appendChild(s); });
+  return SCW.ready;
+}
+function scFrame(id, url, parent) {
+  const f = document.createElement('iframe'); f.id = id; f.allow = 'autoplay; encrypted-media'; f.title = 'SoundCloud';
+  f.src = 'https://w.soundcloud.com/player/?url=' + encodeURIComponent(url) + '&auto_play=false&visual=true&show_comments=false&hide_related=true&show_teaser=false';
+  parent.appendChild(f); return f;
+}
+const scArt = u => (u || '').replace('-large.', '-t500x500.');
+function fromSound(s, artistName) {
+  const id = 'sct:' + s.id; if (S.tracks.has(id)) return S.tracks.get(id);
+  const t = { id, src: 'sctrack', title: s.title, artist: artistName || s.user?.username || 'SoundCloud', scUser: s.user?.username || '', genre: s.genre || '', duration: Math.round((s.duration || s.full_duration || 0) / 1000), url: s.permalink_url, artUrl: scArt(s.artwork_url || s.user?.avatar_url), link: s.permalink_url };
+  S.cat.set(id, t); return t;
+}
+// Read the song list of each saved SoundCloud artist page (cached for a day).
+async function harvestSoundCloud(max = 14) {
+  const pages = [...S.sc.values()];
+  if (!pages.length || !online()) return [];
+  const out = [];
+  const stale = [];
+  for (const pg of pages) {
+    const c = await DB.get('meta', 'sct:' + pg.id);
+    if (c && Date.now() - c.at < 86400e3) c.tracks.forEach(t => { S.cat.set(t.id, S.tracks.get(t.id) || t); out.push(S.tracks.get(t.id) || t); });
+    else stale.push(pg);
+  }
+  const weight = pg => T.artists['n:' + pg.title]?.w || 0;
+  stale.sort((a, b) => weight(b) - weight(a));
+  if (stale.length) {
+    try {
+      await scApi();
+      const box = $('#scHarvest');
+      for (const pg of stale.slice(0, max)) {
+        box.innerHTML = ''; const f = scFrame('scH', pg.url, box); const w = SC.Widget(f);
+        const sounds = await new Promise(res => { const to = setTimeout(() => res([]), 9000); w.bind(SC.Widget.Events.READY, () => setTimeout(() => w.getSounds(s => { clearTimeout(to); res(s || []); }), 1200)); });
+        const list = sounds.filter(s => s && s.title && s.permalink_url && s.streamable !== false && s.policy !== 'BLOCK' && s.policy !== 'SNIP').slice(0, 30).map(s => fromSound(s, pg.title));
+        await DB.put('meta', 'sct:' + pg.id, { at: Date.now(), tracks: list });
+        out.push(...list);
+      }
+      box.innerHTML = '';
+    } catch (e) { console.warn('SoundCloud harvest', e); }
+  }
+  return out;
+}
+function soundCloudPicks(pool, n) {
+  const byArtist = {};
+  pool.forEach(t => (byArtist[t.artist] = byArtist[t.artist] || []).push(t));
+  const artists = Object.keys(byArtist).map(a => [a, (T.artists['n:' + a]?.w || 1) + Math.random() * 3]).sort((a, b) => b[1] - a[1]);
+  const out = [];
+  for (let round = 0; out.length < n && round < 3; round++) for (const [a] of artists) { const l = byArtist[a].filter(t => !T.skipped[t.id] && !(T.heard[t.id] && Date.now() - T.heard[t.id] < 3 * 86400e3) && !out.includes(t)); if (l.length) out.push(l[Math.floor(Math.random() * Math.min(l.length, 10))]); if (out.length >= n) break; }
+  return out;
+}
+// Playback of a SoundCloud song in the Now Playing artwork spot
+async function scPlay(t) {
+  try { await scApi(); } catch { toast('SoundCloud isn’t reachable right now.'); return next(false); }
+  audio.pause();
+  const box = $('#npSc'); box.hidden = false; npEl.classList.add('sc-on');
+  if (!SCW.player) {
+    const f = scFrame('scP', t.url, box); SCW.player = SC.Widget(f);
+    const E = SC.Widget.Events;
+    SCW.player.bind(E.PLAY, () => { SCW.playing = true; updatePlayState(); });
+    SCW.player.bind(E.PAUSE, () => { SCW.playing = false; updatePlayState(); });
+    SCW.player.bind(E.FINISH, () => { SCW.playing = false; learn(S.current, 1.5, 'done'); next(true); });
+    SCW.player.bind(E.PLAY_PROGRESS, d => { SCW.pos = d.currentPosition / 1000; if (!S.counted && SCW.pos > 10 && S.current) { S.counted = true; learn(S.current, 1, 'play'); } updateProgress(); });
+    SCW.player.bind(E.ERROR, () => { toast('SoundCloud couldn’t play this one. Skipping.'); setTimeout(() => next(false), 800); });
+    SCW.player.bind(E.READY, () => { SCW.player.getDuration(d => { SCW.dur = d / 1000; }); SCW.player.play(); });
+  } else {
+    SCW.player.load(t.url, { auto_play: true, visual: true, show_comments: false, hide_related: true, callback: () => { SCW.player.getDuration(d => { SCW.dur = d / 1000; updateProgress(); }); SCW.player.play(); } });
+  }
+  SCW.pos = 0; SCW.dur = t.duration || 0;
+}
+function scStop() { if (SCW.player) { try { SCW.player.pause(); } catch { } } SCW.playing = false; npEl.classList.remove('sc-on'); const b = $('#npSc'); if (b) b.hidden = true; }
+const isSc = () => S.current && S.current.src === 'sctrack';
+
 async function render() {
   S.ctx = {};
   const v = view(); const fn = V[v.v] || V.home;
@@ -1182,7 +1263,7 @@ function trackMenu(t, pl, pi) {
   if (pl) { h += act('mMove', I.up, 'Move up', { pl, pi, d: -1 }) + act('mMove', I.dn, 'Move down', { pl, pi, d: 1 }) + act('mRmPl', I.x, 'Remove from this playlist', { pl, pi }); }
   h += t.src === 'audius' ? act('mArtist', I.user, 'Go to artist', { id: t.artistId }) : act('artistLocal', I.user, 'Go to artist', { name: t.albumArtist || t.artist });
   if (t.src === 'local' && t.album) h += act('album', I.disc, 'Go to album', { key: ((t.albumArtist || t.artist) + '|' + t.album).toLowerCase() });
-  if (t.link) h += `<a class="act" href="${esc(t.link)}" target="_blank" rel="noopener">${I.ext}<span>${t.src === 'preview' ? `Buy the full song${t.price ? ' (' + esc(t.price) + ')' : ''} on iTunes` : 'Open on Audius'}</span></a>`;
+  if (t.link) h += `<a class="act" href="${esc(t.link)}" target="_blank" rel="noopener">${I.ext}<span>${t.src === 'preview' ? `Buy the full song${t.price ? ' (' + esc(t.price) + ')' : ''} on iTunes` : t.src === 'sctrack' ? 'Open on SoundCloud' : 'Open on Audius'}</span></a>`;
   if (inLib) h += act('mRemove', I.trash, t.src === 'local' ? 'Delete from Tonebox' : 'Remove from library', { id: t.id }, 'danger');
   openSheet(h);
 }
@@ -1196,7 +1277,7 @@ function inputSheet(title, value, okLabel, onOk) {
   $('#inForm').onsubmit = async e => { e.preventDefault(); const v = inp.value.trim(); if (!v) return inp.focus(); closeSheet(); await onOk(v); };
 }
 async function newPlaylist(name, ids = [], extra = {}) { const p = { id: uid('p:'), name, ids, createdAt: Date.now(), ...extra }; S.playlists.set(p.id, p); await savePl(p); return p; }
-const savePl = p => { p.cache = {}; p.ids.forEach(id => { const t = getT(id); if (t && t.src === 'audius' && !S.tracks.has(id)) p.cache[id] = t; }); return DB.put('playlists', p.id, p); };
+const savePl = p => { p.cache = {}; p.ids.forEach(id => { const t = getT(id); if (t && ['audius', 'sctrack', 'preview'].includes(t.src) && !S.tracks.has(id)) p.cache[id] = t; }); return DB.put('playlists', p.id, p); };
 async function ensureSaved(t) { if (t.src === 'audius' && !S.tracks.has(t.id)) await addToLibrary(t, true); }
 
 function settingsSheet() {

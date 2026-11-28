@@ -268,3 +268,10 @@ a { color: var(--accent); }
 .sc-frame { border-radius: 14px; overflow: hidden; background: var(--surface); }
 .sc-frame iframe { display: block; width: 100%; height: 380px; border: 0; }
 .seg button { font-size: 13px; }
+
+/* SoundCloud songs in the player */
+.np-sc { position: absolute; inset: 0; display: grid; place-items: center; }
+.np-sc iframe { width: min(100%, 420px); height: min(100%, 420px); border: 0; border-radius: 14px; }
+#np.sc-on #npArt { visibility: hidden; }
+#scHarvest { position: fixed; left: -10000px; top: 0; width: 320px; height: 320px; overflow: hidden; opacity: 0; pointer-events: none; }
+#scHarvest iframe { width: 320px; height: 320px; border: 0; }
