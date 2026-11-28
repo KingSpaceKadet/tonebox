@@ -1,6 +1,6 @@
 /* Tonebox 0.1.0 — an ad-free music player. Your files, the Audius catalog, live radio. */
 'use strict';
-const VERSION = '0.3.0';
+const VERSION = '0.4.0';
 const APP = 'tonebox';
 const AUD = 'https://api.audius.co/v1';
 const RADIO = 'https://de1.api.radio-browser.info/json';
@@ -100,12 +100,12 @@ async function loadAll() {
   sts.forEach(s => S.stations.set(s.id, s));
   fileKeys.forEach(k => S.offline.add(k));
   await Promise.all(artKeys.map(async k => { const b = await DB.get('art', k); if (b) S.artUrls.set(k, URL.createObjectURL(b)); }));
-  if (prefs) { S.shuffle = !!prefs.shuffle; S.repeat = prefs.repeat || 'off'; }
+  if (prefs) { S.shuffle = !!prefs.shuffle; S.repeat = prefs.repeat || 'off'; S.carLyrics = !!prefs.carLyrics; }
   ((await DB.get('meta', 'follows')) || []).forEach(a => S.follows.set(String(a.id), a));
   await loadTaste();
 }
 const saveTrack = t => DB.put('tracks', t.id, t).catch(e => console.warn(e));
-const savePrefs = () => DB.put('meta', 'prefs', { shuffle: S.shuffle, repeat: S.repeat }).catch(() => {});
+const savePrefs = () => DB.put('meta', 'prefs', { shuffle: S.shuffle, repeat: S.repeat, carLyrics: !!S.carLyrics }).catch(() => {});
 
 /* ---------- artwork ---------- */
 function artSrc(t) {
@@ -281,7 +281,7 @@ async function runDownloads() {
       if (blob.size < 2000) throw new Error('empty');
       await DB.put('files', t.id, blob); S.offline.add(t.id);
       if (t.artUrl && !t.artKey) { try { const a = await (await fetch(t.artUrl)).blob(); if (a.size > 100) { t.artKey = await storeArt(await blobKey(a), a); } } catch { } }
-      await saveTrack(t);
+      await saveTrack(t); getLyrics(t).catch(() => { });
       markRows();
     } catch (e) { console.warn('download failed', e); toast(`Could not save “${t.title}”. Try again later.`); }
   }
@@ -326,6 +326,7 @@ async function loadIndex(i, autoplay) {
   S.srcUrl = src; audio.src = src;
   if (autoplay) audio.play().catch(e => { if (e.name !== 'AbortError') console.warn(e); });
   updateNowPlaying(); setMediaSession(t); markRows(); topUpStation();
+  if (LY.show || S.carLyrics) loadLyricsFor(t);
 }
 function toggle() { if (!S.current) { const ids = [...S.tracks.values()].filter(isPlayable).map(t => t.id); return playList(ids, 0, 'Your library', { shuffle: true, random: true }); } audio.paused ? audio.play().catch(() => { }) : audio.pause(); }
 function next(auto) {
@@ -367,7 +368,7 @@ audio.addEventListener('timeupdate', () => {
     S.counted = true; t.plays = (t.plays || 0) + 1; t.lastPlayed = Date.now(); learn(t, 1, 'play');
     if (S.tracks.has(t.id)) saveTrack(t); else if (S.stations.has(t.id)) DB.put('stations', t.id, t);
   }
-  updateProgress();
+  updateProgress(); syncLyric();
 });
 audio.addEventListener('loadedmetadata', () => { const t = S.current; if (t && isFinite(audio.duration) && t.src !== 'radio' && Math.abs((t.duration || 0) - audio.duration) > 1) { t.duration = audio.duration; if (S.tracks.has(t.id)) saveTrack(t); } updateProgress(); });
 
@@ -410,7 +411,7 @@ async function updateNowPlaying() {
   $('#npCtx').textContent = S.ctxName || (t.src === 'radio' ? 'Radio' : 'Library');
   const live = t.src === 'radio';
   $('#npScrubWrap').hidden = live; $('#npLive').hidden = !live;
-  $('#btnShuffle').hidden = live; $('#btnRepeat').hidden = live;
+  $('#btnShuffle').hidden = live; $('#btnRepeat').hidden = live; $('#btnLyrics').hidden = live; if (live && LY.show) toggleLyrics(false);
   $('#btnShuffle').classList.toggle('on', S.shuffle);
   const rb = $('#btnRepeat'); rb.classList.toggle('on', S.repeat !== 'off'); rb.classList.toggle('one', S.repeat === 'one');
   updateLove(); updateDlUI(); updatePlayState(); updateProgress();
@@ -421,7 +422,7 @@ function updateDlUI() {
   const t = S.current, b = $('#btnDl'); if (!t || !b) return;
   b.hidden = t.src !== 'audius';
   const saved = S.offline.has(t.id), busy = S.dlNow?.id === t.id || S.dl.some(x => x.id === t.id);
-  b.classList.toggle('on', saved); $('#dlLabel').textContent = saved ? 'Saved' : busy ? 'Saving…' : 'Save offline';
+  b.classList.toggle('on', saved); $('#dlLabel').textContent = saved ? 'Saved' : busy ? 'Saving…' : 'Save';
 }
 function updateSleep() {
   const on = S.sleepAt || S.sleepEndOfTrack; $('#btnSleep').classList.toggle('on', !!on);
@@ -604,7 +605,7 @@ V.library = async () => {
   const nav = [['playlists', I.list, 'Playlists', pls.length], ['artists', I.user, 'Artists', new Set(lib.map(t => t.albumArtist || t.artist)).size], ['albums', I.disc, 'Albums', albumsOf(lib).length], ['songs', I.note, 'Songs', lib.length], ['loved', I.heart, 'Loved', lib.filter(t => t.loved).length], ['downloads', I.dl, 'Saved offline', lib.filter(t => S.offline.has(t.id)).length], ['following', I.user, 'Following', S.follows.size]];
   const recent = lib.slice().sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0)).slice(0, 10);
   const html = `<div class="view"><div class="list">${nav.map(([v, ic, label, n]) => `<button class="row nav-row" data-a="nav" data-v="${v}">${ic}<span class="txt"><b>${label}</b></span><span class="dur">${n}</span>${I.chev}</button>`).join('')}</div>
-    <div class="btn-row"><button class="btn" data-a="import">${I.folder} Add music files</button><button class="btn" data-a="newPlaylist">${I.plus} New playlist</button><button class="btn" data-a="newMoodPl">${I.spark} Mood playlist</button></div>
+    <div class="btn-row"><button class="btn" data-a="import">${I.folder} Add music files</button><button class="btn" data-a="newPlaylist">${I.plus} New playlist</button><button class="btn" data-a="newMoodPl">${I.spark} Mood playlist</button><button class="btn" data-a="appleImport">${I.note} Import Apple Music</button></div>
     ${recent.length ? `<div class="section"><div class="section-head"><h2>Recently added</h2></div>${rowsHTML(recent, 'Recently added')}</div>` : `<div class="empty">${I.note}<p>Your library is empty. Love a song or save it for offline from Explore, or add music files from your phone.</p></div>`}</div>`;
   return { title: 'Library', html };
 };
@@ -865,6 +866,209 @@ function tastePick() {
   };
 }
 
+/* ---------- synced lyrics (LRCLIB, community-made, free) ---------- */
+const LRC = 'https://lrclib.net/api';
+const LY = { mem: new Map(), forId: null, lines: [], plain: '', state: 'idle', idx: -1, show: false };
+function lyricQuery(t) {
+  let title = t.title || '', artist = t.artist || '';
+  const m = title.match(/^(.+?)\s+[-–—]\s+(.+)$/); if (m && t.src === 'audius') { artist = m[1]; title = m[2]; }
+  title = title.replace(/\s*[([][^)\]]*(feat|ft\.|prod|remix|edit|official|lyric|video|audio|version|mix|remaster)[^)\]]*[)\]]/ig, '').replace(/\s+(feat|ft)\.?\s.+$/i, '').trim();
+  artist = artist.split(/\s*(?:,|&|\bx\b|\bfeat\.?|\bft\.?)\s*/i)[0].trim();
+  return { title, artist };
+}
+function parseLRC(s) {
+  return s.split(/\r?\n/).flatMap(l => { const tags = [...l.matchAll(/\[(\d+):(\d+(?:[.:]\d+)?)\]/g)]; const text = l.replace(/\[[^\]]*\]/g, '').trim(); return tags.map(m => ({ t: +m[1] * 60 + parseFloat(m[2].replace(':', '.')), text })); }).sort((a, b) => a.t - b.t);
+}
+async function getLyrics(t) {
+  const key = 'lyr:' + t.id;
+  if (LY.mem.has(key)) return LY.mem.get(key);
+  const stored = await DB.get('meta', key);
+  if (stored && !(stored.none && Date.now() - stored.at > 7 * 86400e3)) { LY.mem.set(key, stored); return stored; }
+  if (!online()) return stored || { none: true, offline: true };
+  const q = lyricQuery(t); let rec = null;
+  try {
+    const u = `${LRC}/get?artist_name=${encodeURIComponent(q.artist)}&track_name=${encodeURIComponent(q.title)}${t.duration ? '&duration=' + Math.round(t.duration) : ''}`;
+    const r = await fetch(u); if (r.ok) rec = await r.json();
+  } catch { }
+  if (!rec || (!rec.syncedLyrics && !rec.plainLyrics && !rec.instrumental)) {
+    try {
+      const r = await fetch(`${LRC}/search?track_name=${encodeURIComponent(q.title)}&artist_name=${encodeURIComponent(q.artist)}`);
+      let list = r.ok ? await r.json() : [];
+      if (!list.length) { const r2 = await fetch(`${LRC}/search?q=${encodeURIComponent(q.artist + ' ' + q.title)}`); list = r2.ok ? await r2.json() : []; }
+      const d = t.duration || 0;
+      list = list.filter(x => !d || !x.duration || Math.abs(x.duration - d) < 6).sort((a, b) => (!!b.syncedLyrics - !!a.syncedLyrics) || Math.abs((a.duration || 0) - d) - Math.abs((b.duration || 0) - d));
+      rec = list[0] || null;
+    } catch { }
+  }
+  const out = rec ? { synced: rec.syncedLyrics || '', plain: rec.plainLyrics || '', instrumental: !!rec.instrumental, at: Date.now() } : { none: true, at: Date.now() };
+  if (out.none && !online()) return out;
+  LY.mem.set(key, out); DB.put('meta', key, out).catch(() => { });
+  return out;
+}
+async function loadLyricsFor(t) {
+  if (!t || t.src === 'radio') { LY.forId = null; LY.lines = []; LY.state = 'none'; renderLyrics(); return; }
+  if (LY.forId === t.id) return;
+  LY.forId = t.id; LY.lines = []; LY.plain = ''; LY.idx = -1; LY.state = 'loading'; renderLyrics();
+  const rec = await getLyrics(t);
+  if (LY.forId !== t.id) return;
+  LY.lines = rec.synced ? parseLRC(rec.synced) : [];
+  LY.plain = rec.plain || '';
+  LY.state = rec.instrumental ? 'instrumental' : LY.lines.length ? 'synced' : LY.plain ? 'plain' : rec.offline ? 'offline' : 'none';
+  renderLyrics(); syncLyric(true);
+}
+function renderLyrics() {
+  const el = $('#npLyrics'); if (!el) return;
+  const msg = { loading: '<div class="spinner"></div>', none: '<p class="ly-msg">No lyrics found for this song.</p>', offline: '<p class="ly-msg">Lyrics load when you’re online. Saved songs keep theirs.</p>', instrumental: '<p class="ly-msg">Instrumental</p>', idle: '' }[LY.state];
+  if (msg != null) { el.innerHTML = msg; return; }
+  if (LY.state === 'plain') { el.innerHTML = `<p class="ly-note">These lyrics aren’t timed.</p><div class="ly-plain">${esc(LY.plain).replace(/\n/g, '<br>')}</div>`; return; }
+  el.innerHTML = LY.lines.map((l, i) => `<button class="ly-line" data-a="lyrSeek" data-i="${i}">${esc(l.text) || '♪'}</button>`).join('') + '<p class="ly-credit">Lyrics from LRCLIB</p>';
+}
+function syncLyric(force) {
+  if (!LY.lines.length || !S.current || LY.forId !== S.current.id) return;
+  const c = audio.currentTime + 0.25; let i = -1;
+  for (let k = 0; k < LY.lines.length; k++) { if (LY.lines[k].t <= c) i = k; else break; }
+  if (i === LY.idx && !force) return;
+  LY.idx = i;
+  const el = $('#npLyrics');
+  if (el && LY.show && !npEl.hidden) {
+    $$('.ly-line', el).forEach((b, k) => { b.classList.toggle('on', k === i); b.classList.toggle('past', k < i); });
+    const cur = el.children[i]; if (cur && !LY.userScroll) el.scrollTo({ top: cur.offsetTop - el.clientHeight * 0.35, behavior: force ? 'auto' : 'smooth' });
+  }
+  if (S.carLyrics) carLine(i >= 0 ? LY.lines[i].text : '');
+}
+// Car and lock screen: put the current line in the title field of the system Now Playing info.
+function carLine(text) {
+  const t = S.current; if (!t || !('mediaSession' in navigator)) return;
+  try {
+    const src = artSrc(t);
+    navigator.mediaSession.metadata = new MediaMetadata({ title: text || t.title, artist: text ? `${t.title} · ${t.artist}` : t.artist, album: t.album || '', artwork: src ? [{ src, sizes: '512x512', type: 'image/jpeg' }] : [{ src: 'icons/icon-512.png', sizes: '512x512', type: 'image/png' }] });
+  } catch { }
+}
+function toggleLyrics(on = !LY.show) {
+  LY.show = on; npEl.classList.toggle('lyrics-on', on); $('#btnLyrics').classList.toggle('on', on);
+  if (on) { loadLyricsFor(S.current); syncLyric(true); }
+}
+(() => { const el = $('#npLyrics'); let tm; el.addEventListener('scroll', () => { if (!el._auto) { LY.userScroll = true; clearTimeout(tm); tm = setTimeout(() => { LY.userScroll = false; }, 3500); } }, { passive: true }); el.addEventListener('touchstart', () => { LY.userScroll = true; }, { passive: true }); })();
+
+/* ---------- Apple Music import (from your own exported files) ---------- */
+const APPLE_GENRE = { 'hip-hop/rap': 'Hip-Hop/Rap', 'hip hop': 'Hip-Hop/Rap', 'rap': 'Hip-Hop/Rap', 'r&b/soul': 'R&B/Soul', 'r&b': 'R&B/Soul', 'soul': 'R&B/Soul', 'pop': 'Pop', 'k-pop': 'Pop', 'alternative': 'Alternative', 'indie pop': 'Alternative', 'rock': 'Rock', 'hard rock': 'Rock', 'metal': 'Metal', 'electronic': 'Electronic', 'electronica': 'Electronic', 'dance': 'House', 'house': 'House', 'techno': 'Techno', 'ambient': 'Ambient', 'jazz': 'Jazz', 'classical': 'Classical', 'country': 'Country', 'latin': 'Latin', 'urbano latino': 'Latin', 'reggaeton': 'Latin', 'reggae': 'Reggae', 'dancehall': 'Dancehall', 'soundtrack': 'Soundtrack', 'singer/songwriter': 'Acoustic', 'folk': 'Folk', 'blues': 'Blues', 'funk': 'Funk', 'afrobeats': 'World', 'worldwide': 'World', 'world': 'World', 'lo-fi': 'Lo-Fi', 'trap': 'Trap' };
+const mapGenre = g => { if (!g) return ''; const k = g.toLowerCase().trim(); return APPLE_GENRE[k] || Object.entries(APPLE_GENRE).find(([a]) => k.includes(a))?.[1] || ''; };
+function parseCSV(text) {
+  const rows = []; let row = [], f = '', q = false;
+  for (let i = 0; i < text.length; i++) { const c = text[i]; if (q) { if (c === '"') { if (text[i + 1] === '"') { f += '"'; i++; } else q = false; } else f += c; } else if (c === '"') q = true; else if (c === ',' || c === '\t') { row.push(f); f = ''; } else if (c === '\n') { row.push(f.replace(/\r$/, '')); rows.push(row); row = []; f = ''; } else f += c; }
+  if (f || row.length) { row.push(f); rows.push(row); }
+  return rows;
+}
+async function readText(file) {
+  const b = new Uint8Array(await file.arrayBuffer());
+  if (b[0] === 0xFF && b[1] === 0xFE) return new TextDecoder('utf-16le').decode(b);
+  if (b[0] === 0xFE && b[1] === 0xFF) return new TextDecoder('utf-16be').decode(b);
+  return new TextDecoder('utf-8').decode(b);
+}
+function plistValue(n) {
+  if (!n) return null;
+  switch (n.tagName) {
+    case 'dict': { const o = {}; const kids = [...n.children]; for (let i = 0; i < kids.length; i += 2) o[kids[i].textContent] = plistValue(kids[i + 1]); return o; }
+    case 'array': return [...n.children].map(plistValue);
+    case 'integer': case 'real': return +n.textContent;
+    case 'true': return true; case 'false': return false;
+    default: return n.textContent;
+  }
+}
+// Returns { songs: [{title, artist, album, genre, plays, skips, loved}], playlists: [{name, songs: [...]}] }
+async function parseAppleFile(file) {
+  const text = await readText(file); const name = file.name.toLowerCase();
+  const out = { songs: [], playlists: [] };
+  if (name.endsWith('.xml') || text.trimStart().startsWith('<?xml')) {
+    const doc = new DOMParser().parseFromString(text, 'application/xml');
+    const root = plistValue(doc.querySelector('plist > dict')); if (!root) return out;
+    const byId = {};
+    Object.values(root.Tracks || {}).forEach(t => { const s = { title: t.Name || '', artist: t.Artist || t['Album Artist'] || '', album: t.Album || '', genre: t.Genre || '', plays: t['Play Count'] || 0, skips: t['Skip Count'] || 0, loved: !!(t.Loved || t.Favorited || (t.Rating || 0) >= 80) }; if (s.title) { out.songs.push(s); byId[t['Track ID']] = s; } });
+    (root.Playlists || []).forEach(p => { if (p.Master || p['Distinguished Kind'] || p.Folder || !p['Playlist Items']) return; const songs = p['Playlist Items'].map(i => byId[i['Track ID']]).filter(Boolean); if (songs.length) out.playlists.push({ name: p.Name, songs }); });
+    return out;
+  }
+  if (name.endsWith('.json')) {
+    let j; try { j = JSON.parse(text); } catch { return out; }
+    (Array.isArray(j) ? j : j.tracks || []).forEach(t => { const s = { title: t.Title || t['Song Name'] || t.Name || '', artist: t.Artist || t['Artist Name'] || '', album: t.Album || '', genre: t.Genre || t['Genre Name'] || '', plays: +(t['Play Count'] || t.playCount || 0), skips: +(t['Skip Count'] || 0), loved: /love|like/i.test(String(t['Track Like Rating'] || t['Rating'] || '')) }; if (s.title) out.songs.push(s); });
+    return out;
+  }
+  // CSV or tab-separated text (Play Activity, Daily Tracks, playlist exports)
+  const rows = parseCSV(text).filter(r => r.length > 1); if (rows.length < 2) return out;
+  const h = rows[0].map(x => x.trim().toLowerCase()); const col = (...names) => h.findIndex(x => names.includes(x));
+  const cTitle = col('song name', 'name', 'title', 'track name', 'content name'), cArtist = col('artist', 'artist name', 'container artist name'), cDesc = col('track description', 'content description');
+  const cAlbum = col('album', 'album name', 'container album name'), cGenre = col('genre', 'genre name'), cPlays = col('plays', 'play count', 'play_count'), cSkips = col('skip count', 'skips'), cEnd = col('end reason type');
+  const agg = new Map();
+  rows.slice(1).forEach(r => {
+    let title = cTitle >= 0 ? r[cTitle] : '', artist = cArtist >= 0 ? r[cArtist] : '';
+    if ((!title || !artist) && cDesc >= 0 && r[cDesc]) { const m = r[cDesc].match(/^(.+?)\s+-\s+(.+)$/); if (m) { artist = artist || m[1]; title = title || m[2]; } }
+    if (!title) return;
+    const k = (artist + '|' + title).toLowerCase();
+    const s = agg.get(k) || { title, artist, album: cAlbum >= 0 ? r[cAlbum] : '', genre: cGenre >= 0 ? r[cGenre] : '', plays: 0, skips: 0, loved: false };
+    s.plays += cPlays >= 0 ? (+r[cPlays] || 0) : 1; if (cSkips >= 0) s.skips += +r[cSkips] || 0;
+    if (cEnd >= 0 && /SKIP/i.test(r[cEnd] || '')) { s.skips++; s.plays--; }
+    agg.set(k, s);
+  });
+  out.songs = [...agg.values()];
+  if (cPlays >= 0 && cSkips < 0 && name.endsWith('.txt')) out.playlists.push({ name: file.name.replace(/\.txt$/i, ''), songs: out.songs });
+  return out;
+}
+const norm = s => (s || '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/\(.*?\)|\[.*?\]/g, '').replace(/feat\.?.*$|ft\..*$/, '').replace(/[^a-z0-9]+/g, ' ').trim();
+async function matchOnAudius(s) {
+  try {
+    const list = audTracks(await aud('/tracks/search', { query: `${s.artist} ${lyricQuery(s).title}`, limit: 8 }));
+    const nt = norm(s.title), na = norm(s.artist);
+    return list.find(t => { const tt = norm(t.title), ta = norm(t.artist); return (tt.includes(nt) || nt.includes(tt)) && (ta.includes(na) || na.includes(ta) || tt.includes(na)); }) || null;
+  } catch { return null; }
+}
+async function pool(items, n, fn) { const out = []; let i = 0; await Promise.all(Array.from({ length: n }, async () => { while (i < items.length) { const k = i++; out[k] = await fn(items[k], k); } })); return out; }
+async function importApple(files) {
+  const all = { songs: [], playlists: [] };
+  for (const f of files) { try { const r = await parseAppleFile(f); all.songs.push(...r.songs); all.playlists.push(...r.playlists); } catch (e) { console.warn(e); } }
+  if (!all.songs.length) { toast('No Apple Music songs found in that file. See the steps in this sheet.'); return; }
+  closeSheet(); toast(`Reading ${all.songs.length.toLocaleString()} songs…`, 8000);
+  // 1) teach the taste profile
+  const artists = new Map();
+  all.songs.forEach(s => {
+    const w = Math.log2(1 + Math.max(0, s.plays)) * 1.2 + (s.loved ? 4 : 0) - Math.min(3, s.skips * 0.3);
+    if (w <= 0 && !s.loved) return;
+    const g = mapGenre(s.genre); if (g) T.genres[g] = Math.min(60, (T.genres[g] || 0) + w * 0.15);
+    if (s.artist) { const a = artists.get(s.artist) || { name: s.artist, w: 0 }; a.w += w; artists.set(s.artist, a); }
+  });
+  const top = [...artists.values()].sort((a, b) => b.w - a.w);
+  const maxW = top[0]?.w || 1;
+  top.slice(0, 40).forEach(a => { const k = 'n:' + a.name; T.artists[k] = { name: a.name, id: null, w: Math.max(T.artists[k]?.w || 0, 3 + 20 * a.w / maxW) }; });
+  T.events = Math.max(T.events, 10); T.apple = { at: Date.now(), songs: all.songs.length, topArtists: top.slice(0, 10).map(a => a.name) };
+  saveTaste();
+  // 2) find your top artists on Audius so For You can use them
+  let found = 0;
+  if (online()) await pool(top.slice(0, 25), 4, async a => {
+    try { const us = await aud('/users/search', { query: a.name, limit: 5 }); const u = (us || []).find(x => norm(x.name) === norm(a.name) && (x.track_count || 0) > 0); if (u) { const k = 'n:' + a.name; T.artists['a:' + u.id] = { name: u.name, id: u.id, w: T.artists[k].w }; delete T.artists[k]; found++; } } catch { }
+  });
+  saveTaste();
+  // 3) rebuild playlists with whatever exists on Audius
+  let made = 0, matched = 0, total = 0;
+  if (online()) for (const p of all.playlists.slice(0, 15)) {
+    const songs = p.songs.slice(0, 80); total += songs.length;
+    toast(`Matching “${p.name}”…`, 20000);
+    const hits = (await pool(songs, 4, matchOnAudius)).filter(Boolean);
+    matched += hits.length;
+    if (hits.length) { await newPlaylist(p.name + ' (from Apple Music)', [...new Set(hits.map(t => t.id))]); made++; }
+  }
+  await refreshForYou(true);
+  const msg = `Learned from ${all.songs.length.toLocaleString()} Apple Music songs. ${found} of your top artists are on Audius.` + (all.playlists.length ? ` Rebuilt ${made} playlist${made === 1 ? '' : 's'} (${matched} of ${total} songs found).` : '');
+  T.apple.summary = msg; saveTaste();
+  openSheet(`<p class="sheet-title">Apple Music imported</p><p class="help">${esc(msg)}</p><p class="help">Audius is mostly independent artists, so many chart songs won’t be there. Your For You station now leans toward your Apple Music taste.</p><div class="btn-row" style="margin-top:12px"><button class="btn primary" data-a="openFY">Open For you</button><button class="btn" data-a="closeSheet">Done</button></div>`);
+  render();
+}
+function appleSheet() {
+  openSheet(`<p class="sheet-title">Bring in your Apple Music</p>
+    <p class="help">Apple doesn’t let other apps read your account without a paid developer key, so Tonebox uses a copy of your music data that you export yourself. Do this before you cancel your subscription. Tonebox uses it to learn your taste and rebuild your playlists from songs that are on Audius. The file stays on your phone.</p>
+    <div class="help"><p><b>Fastest: from the Apple Music app on your PC</b></p><ol><li>Open Apple Music (or iTunes) on Windows.</li><li>Choose File, then Library, then <b>Export Library…</b> and save the .xml file.</li><li>Send it to your iPhone (for example with iCloud Drive or OneDrive) and pick it below.</li></ol>
+    <p><b>Your full listening history: from Apple</b></p><ol><li>Go to <b>privacy.apple.com</b> and sign in.</li><li>Request a copy of your data and tick <b>Apple Media Services information</b>.</li><li>When Apple emails you (it can take a few days), unzip it and pick the Apple Music files ending in .csv or .json.</li></ol></div>
+    ${T.apple ? `<p class="help">Last import: ${esc(T.apple.summary || T.apple.songs + ' songs')} (${ago(T.apple.at)})</p>` : ''}
+    <div class="btn-row"><button class="btn" data-a="closeSheet">Cancel</button><button class="btn primary" data-a="pickApple">Choose files</button></div>`);
+}
+
 async function render() {
   S.ctx = {};
   const v = view(); const fn = V[v.v] || V.home;
@@ -911,7 +1115,7 @@ function settingsSheet() {
   openSheet(`<p class="sheet-title">Tonebox</p><div id="stInfo"><div class="spinner"></div></div>
     <div class="help"><p><b>Put Tonebox on your Home Screen</b></p><ol><li>Open this page in Safari.</li><li>Tap the Share button, then <b>Add to Home Screen</b>.</li><li>Open Tonebox from its icon. It runs full screen and keeps playing on the lock screen.</li></ol>
     <p>Songs you save for offline and files you add are stored on this phone only. Deleting Tonebox from the Home Screen or clearing Safari website data removes them.</p></div>
-    <div class="list">${act('taste', I.spark, 'Your taste')}${act('import', I.folder, 'Add music files')}${act('clearOffline', I.trash, 'Remove all offline copies', {}, 'danger')}${act('clearAll', I.trash, 'Erase everything in Tonebox', {}, 'danger')}</div>
+    <div class="list">${act('taste', I.spark, 'Your taste')}${act('appleImport', I.note, 'Import from Apple Music')}${act('carToggle', I.note, (S.carLyrics ? 'Turn off' : 'Turn on') + ' lyrics on car and lock screen')}${act('import', I.folder, 'Add music files')}${act('clearOffline', I.trash, 'Remove all offline copies', {}, 'danger')}${act('clearAll', I.trash, 'Erase everything in Tonebox', {}, 'danger')}</div>
     <p class="credit">Tonebox ${VERSION}. Online music from Audius, radio from Radio Browser. No ads, no tracking, no account.</p>`);
   (async () => {
     let used = '—', quota = '—', persisted = 'No';
@@ -974,6 +1178,10 @@ const A = {
   plRename: d => { const p = S.playlists.get(d.id); inputSheet('Rename playlist', p.name, 'Save', async name => { p.name = name; await savePl(p); render(); }); },
   plDelete: d => { const p = S.playlists.get(d.id); confirmSheet(`Delete “${p.name}”?`, 'The songs stay in your library.', 'Delete', async () => { S.playlists.delete(p.id); await DB.del('playlists', p.id); back(); toast('Playlist deleted.'); }); },
   mood: d => go({ v: 'mood', k: d.k }),
+  lyrics: () => toggleLyrics(),
+  lyrSeek: d => { const l = LY.lines[+d.i]; if (l) { audio.currentTime = l.t; LY.userScroll = false; if (audio.paused) audio.play().catch(() => { }); } },
+  carToggle: () => { S.carLyrics = !S.carLyrics; savePrefs(); closeSheet(); if (S.carLyrics) { loadLyricsFor(S.current); syncLyric(true); toast('The current lyric line now shows on CarPlay and the lock screen.'); } else { if (S.current) setMediaSession(S.current); toast('Car and lock screen show the song title again.'); } },
+  appleImport: () => appleSheet(), pickApple: () => $('#appleIn').click(),
   taste: () => tasteSheet(), tastePick: () => tastePick(),
   tasteReset: () => confirmSheet('Start over?', 'Tonebox forgets what it learned about your taste. Your library and playlists stay.', 'Start over', async () => { Object.assign(T, { artists: {}, genres: {}, moods: {}, heard: {}, skipped: {}, events: 0, at: Date.now() }); saveTaste(); render(); toast('Taste reset.'); }),
   playFY: async () => { let p = forYouPl(); if (!p || !p.ids.length) { toast('Building your station…'); p = await refreshForYou(true); } if (p && p.ids.length) playList(p.ids, 0, FY_NAME); else toast(online() ? 'Play a few songs first so Tonebox can learn your taste.' : 'Connect to the internet to build your station.'); },
@@ -1022,6 +1230,7 @@ document.addEventListener('click', e => {
   const fn = A[el.dataset.a]; if (!fn) return;
   e.preventDefault(); fn({ ...el.dataset }, el);
 });
+$('#appleIn').addEventListener('change', e => { const f = e.target.files; if (f && f.length) importApple([...f]); e.target.value = ''; });
 $('#fileIn').addEventListener('change', e => { const f = e.target.files; if (f && f.length) importFiles(f); e.target.value = ''; });
 document.addEventListener('keydown', e => { if (e.target.matches('input')) return; if (e.code === 'Space') { e.preventDefault(); toggle(); } if (e.key === 'Escape') { if (!$('#sheet').hidden) closeSheet(); else if (!npEl.hidden) npEl.hidden = true; } });
 // swipe down to close Now Playing
