@@ -1,6 +1,6 @@
 /* Tonebox 0.1.0 — an ad-free music player. Your files, the Audius catalog, live radio. */
 'use strict';
-const VERSION = '0.5.0';
+const VERSION = '0.5.1';
 const APP = 'tonebox';
 const AUD = 'https://api.audius.co/v1';
 const RADIO = 'https://de1.api.radio-browser.info/json';
@@ -1129,12 +1129,30 @@ async function addSoundCloud(url) {
     toast('Added to SoundCloud.'); return it;
   } catch { toast('SoundCloud couldn’t find that link, or it’s private.'); }
 }
+async function addSoundCloudMany(text) {
+  let items = [];
+  try { const j = JSON.parse(text); items = (j.soundcloud || j).map(x => typeof x === 'string' ? { url: x } : x); }
+  catch { items = [...text.matchAll(/https:\/\/(?:www\.|m\.|on\.)?soundcloud\.com\/[^\s)"'<>]+/gi)].map(m => ({ url: m[0].replace(/[.,;]+$/, '') })); }
+  items = items.filter(x => x && x.url && !S.sc.has('s:' + hash(x.url)));
+  if (!items.length) return toast('No new SoundCloud links found.');
+  openSheet(`<p class="sheet-title">Adding ${items.length} SoundCloud links…</p><div class="spinner"></div>`);
+  let ok = 0;
+  await pool(items, 4, async x => {
+    let meta = {};
+    try { const r = await fetch('https://soundcloud.com/oembed?format=json&url=' + encodeURIComponent(x.url)); if (r.ok) meta = await r.json(); } catch { }
+    const id = 's:' + hash(x.url);
+    S.sc.set(id, { id, src: 'soundcloud', url: x.url, title: x.title || (meta.title || x.url.split('/').pop()).replace(/ by [^]+$/, ''), artist: x.artist || meta.author_name || '', artUrl: meta.thumbnail_url || '', addedAt: Date.now() - ok });
+    ok++;
+  });
+  await DB.put('meta', 'soundcloud', [...S.sc.values()]);
+  closeSheet(); toast(`Added ${ok} SoundCloud link${ok === 1 ? '' : 's'}.`); render();
+}
 V.soundcloud = async ({ play }) => {
   const list = [...S.sc.values()].sort((a, b) => b.addedAt - a.addedAt);
   const cur = play ? S.sc.get(play) : null;
   const embed = cur ? `<div class="sc-frame"><iframe title="SoundCloud player" allow="autoplay; encrypted-media" src="https://w.soundcloud.com/player/?url=${encodeURIComponent(cur.url)}&auto_play=true&visual=true&show_comments=false&hide_related=true"></iframe></div>` : '';
   return { title: 'SoundCloud', html: `<div class="view">${embed}
-    <div class="btn-row"><button class="btn primary" data-a="scAdd">${I.plus} Add a SoundCloud link</button></div>
+    <div class="btn-row"><button class="btn primary" data-a="scAdd">${I.plus} Add a link</button><button class="btn" data-a="scPaste">Paste many</button><button class="btn" data-a="scFile">${I.folder} From a file</button></div>
     ${list.length ? `<div class="list">${list.map(s => `<div class="row ${cur?.id === s.id ? 'playing' : ''}"><button class="row-main" data-a="scPlay" data-id="${esc(s.id)}">${artBox(online() ? s.artUrl : '', s.title, 'md')}<span class="txt"><b>${esc(s.title)}</b><small>${esc(s.artist)}</small></span></button><button class="icon-btn" data-a="scDel" data-id="${esc(s.id)}" aria-label="Remove">${I.x}</button></div>`).join('')}</div>` : `<div class="empty">${I.note}<p>In the SoundCloud app, open a song or playlist, tap Share, then Copy link, and add it here.</p></div>`}
     <p class="credit">Plays in SoundCloud’s own player. It needs the internet, stops if you leave this page, and SoundCloud decides what’s free to play.</p></div>` };
 };
@@ -1250,6 +1268,8 @@ const A = {
   mood: d => go({ v: 'mood', k: d.k }),
   scAdd: () => inputSheet('Paste a SoundCloud link', '', 'Add', async url => { const it = await addSoundCloud(url); if (it) { audio.pause(); S.stack[S.stack.length - 1] = { v: 'soundcloud', play: it.id }; render(); } }),
   scPlay: d => { audio.pause(); S.stack[S.stack.length - 1] = { v: 'soundcloud', play: d.id }; render(); $('#main').scrollTop = 0; },
+  scPaste: () => { openSheet(`<form id="scForm"><p class="sheet-title">Paste SoundCloud links</p><p class="help">Paste a list of links. Any text around them is ignored.</p><textarea class="field" id="scText" rows="7" style="height:auto;padding:10px"></textarea><div class="btn-row"><button type="button" class="btn" data-a="closeSheet">Cancel</button><button class="btn primary">Add all</button></div></form>`); $('#scForm').onsubmit = e => { e.preventDefault(); addSoundCloudMany($('#scText').value); }; },
+  scFile: () => $('#scIn').click(),
   scDel: async d => { S.sc.delete(d.id); await DB.put('meta', 'soundcloud', [...S.sc.values()]); render(); },
   lyrics: () => toggleLyrics(),
   lyrSeek: d => { const l = LY.lines[+d.i]; if (l) { audio.currentTime = l.t; LY.userScroll = false; if (audio.paused) audio.play().catch(() => { }); } },
@@ -1303,6 +1323,7 @@ document.addEventListener('click', e => {
   const fn = A[el.dataset.a]; if (!fn) return;
   e.preventDefault(); fn({ ...el.dataset }, el);
 });
+$('#scIn').addEventListener('change', async e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) addSoundCloudMany(await readText(f)); });
 $('#appleIn').addEventListener('change', e => { const f = e.target.files; if (f && f.length) importApple([...f]).catch(err => { console.error(err); openSheet(`<p class="sheet-title">Import stopped</p><p class="help">${esc(err && err.message || err)}</p><div class="btn-row"><button class="btn primary" data-a="closeSheet">OK</button></div>`); }); e.target.value = ''; });
 $('#fileIn').addEventListener('change', e => { const f = e.target.files; if (f && f.length) importFiles(f); e.target.value = ''; });
 document.addEventListener('keydown', e => { if (e.target.matches('input')) return; if (e.code === 'Space') { e.preventDefault(); toggle(); } if (e.key === 'Escape') { if (!$('#sheet').hidden) closeSheet(); else if (!npEl.hidden) npEl.hidden = true; } });
