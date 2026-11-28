@@ -1,6 +1,6 @@
 /* Tonebox 0.1.0 — an ad-free music player. Your files, the Audius catalog, live radio. */
 'use strict';
-const VERSION = '0.7.1';
+const VERSION = '0.8.0';
 const APP = 'tonebox';
 const AUD = 'https://api.audius.co/v1';
 const RADIO = 'https://de1.api.radio-browser.info/json';
@@ -103,6 +103,7 @@ async function loadAll() {
   if (prefs) { S.shuffle = !!prefs.shuffle; S.repeat = prefs.repeat || 'off'; S.carLyrics = !!prefs.carLyrics; }
   ((await DB.get('meta', 'follows')) || []).forEach(a => S.follows.set(String(a.id), a));
   await loadTaste();
+  await loadGraph();
   ((await DB.get('meta', 'soundcloud')) || []).forEach(x => S.sc.set(x.id, x));
 }
 const saveTrack = t => DB.put('tracks', t.id, t).catch(e => console.warn(e));
@@ -493,8 +494,9 @@ V.home = async () => {
   if (recent.length) html += `<div class="section"><div class="section-head"><h2>Recently played</h2></div>${rowsHTML(recent.slice(0, 6), 'Recently played')}</div>`;
   if (top.length) html += `<div class="section"><div class="section-head"><h2>On repeat</h2></div>${rowsHTML(top, 'On repeat')}</div>`;
   html += `<div class="section"><div class="section-head"><h2>Moods</h2><button data-a="newMoodPl">Make your own</button></div>${moodCards(MOODS.slice(0, 6))}</div>`;
-  const smarts = [...S.playlists.values()].filter(p => p.smart);
-  if (smarts.length) html += `<div class="section"><div class="section-head"><h2>Your mood mixes</h2></div><div class="shelf">${smarts.map(p => cardHTML('nav', { v: 'playlist', id: p.id }, getT(p.ids[0]) ? artHTML(getT(p.ids[0]), '') : artBox('', p.name, ''), p.name, `${p.ids.length} songs · updated ${p.smart.updatedAt ? ago(p.smart.updatedAt) : 'soon'}`)).join('')}</div></div>`;
+  html += stationsShelf();
+  const smarts = [...S.playlists.values()].filter(p => p.smart && p.smart.kind !== 'foryou');
+  if (smarts.length) html += `<div class="section"><div class="section-head"><h2>Your mixes</h2></div><div class="shelf">${smarts.map(p => cardHTML('nav', { v: 'playlist', id: p.id }, getT(p.ids[0]) ? artHTML(getT(p.ids[0]), '') : artBox('', p.name, ''), p.name, `${p.ids.length} songs · updated ${p.smart.updatedAt ? ago(p.smart.updatedAt) : 'soon'}`)).join('')}</div></div>`;
   if (S.follows.size) html += `<div class="section" id="homeNew"><div class="section-head"><h2>New from artists you follow</h2><button data-a="nav" data-v="following">See all</button></div>${online() ? '<div class="spinner"></div>' : '<p class="muted">Connect to check for new releases.</p>'}</div>`;
   if (online() && Object.keys(T.artists).some(k => k.startsWith('n:'))) html += `<div class="section" id="homePrev"><div class="section-head"><h2>Previews from your artists</h2></div><div class="spinner"></div></div>`;
   if (online()) html += `<div class="section" id="homeFresh"><div class="section-head"><h2>Fresh releases</h2><button data-a="tab" data-tab="explore">More</button></div><div class="spinner"></div></div>`;
@@ -648,7 +650,7 @@ V.playlist = async ({ id }) => {
   if (p.smart && online() && Date.now() - (p.smart.updatedAt || 0) > 12 * 3600e3 && !p._refreshing) { refreshSmart(p).then(() => { if (view().id === id) render(); }); }
   const list = p.ids.map(getT).filter(Boolean); const first = list[0];
   const missing = p.ids.length - list.length;
-  const smartLine = p.smart?.kind === 'foryou' ? `<p class="muted small" style="margin:0">${I.spark} Learns from your listening${p.smart.basis ? ' · ' + esc(p.smart.basis) : ''} · updated ${ago(p.smart.updatedAt)}</p>` : p.smart ? `<p class="muted small" style="margin:0">${I.spark} Auto-updating mood mix · ${esc([...(p.smart.moods || []), ...(p.smart.genres || [])].join(', '))}${p.smart.updatedAt ? ' · updated ' + ago(p.smart.updatedAt) : ''}</p>` : '';
+  const smartLine = p.smart?.kind === 'foryou' ? `<p class="muted small" style="margin:0">${I.spark} Learns from your listening${p.smart.basis ? ' · ' + esc(p.smart.basis) : ''} · updated ${ago(p.smart.updatedAt)}</p>` : p.smart?.kind === 'mix' ? `<p class="muted small" style="margin:0">${I.spark} Your artists from ${esc((p.smart.from || []).slice(0, 4).join(', '))}${(p.smart.from || []).length > 4 ? ' and more' : ''}, plus artists like them · updated ${p.smart.updatedAt ? ago(p.smart.updatedAt) : 'soon'}</p>` : p.smart ? `<p class="muted small" style="margin:0">${I.spark} Auto-updating mood mix · ${esc([...(p.smart.moods || []), ...(p.smart.genres || [])].join(', '))}${p.smart.updatedAt ? ' · updated ' + ago(p.smart.updatedAt) : ''}</p>` : '';
   return { title: p.name, html: `<div class="view"><div class="hero">${first ? artHTML(first, '') : artBox('', p.name, '')}<h2>${esc(p.name)}</h2><p>${list.length} songs · ${fmt(list.reduce((s, t) => s + (t.duration || 0), 0))}</p>${smartLine}</div>
     ${list.length ? playButtons(list, p.name) : ''}<div class="btn-row"><button class="btn" data-a="dlCtx" data-k="${ctxKey(list.map(t => t.id), '')}">${I.dl} Save offline</button>${p.smart ? `<button class="btn" data-a="smartRefresh" data-id="${esc(id)}">${I.spark} New mix</button>` : ''}<button class="btn" data-a="plMenu" data-id="${esc(id)}">${I.more} Edit</button></div>
     ${list.length ? rowsHTML(list, p.name, { pl: id }) : `<div class="empty">${I.list}<p>${p.apple ? 'Finding songs from your Apple Music playlist…' : 'Add songs with the ••• button on any song.'}</p></div>`}${missing ? `<p class="muted small">${missing} song${missing > 1 ? 's are' : ' is'} no longer available.</p>` : ''}${p.apple && p.apple.some(x => !x[2]) ? `<p class="muted small">${online() ? 'Adding 30-second previews for songs that aren’t on Audius or SoundCloud…' : 'More songs from this Apple Music playlist load when you’re online.'}</p>` : ''}</div>`, after: async () => { if (p.apple && await fillApplePl(p) && view().id === id) render(); } };
@@ -690,6 +692,7 @@ async function buildMix({ moods = [], genres = [], fresh = true }) {
 async function refreshSmart(p) {
   if (!p.smart || !online()) return;
   if (p.smart.kind === 'foryou') return refreshForYou(true);
+  if (p.smart.kind === 'mix') { p._refreshing = true; try { const list = await buildArtistMix(mixWeights(p.smart), 50, new Set(), { maxArtists: 16, previewArtists: 6 }); if (list.length) { p.ids = list.map(t => t.id); p.smart.updatedAt = Date.now(); delete p._refreshing; await savePl(p); } } catch (e) { console.warn(e); } finally { delete p._refreshing; } return; }
   p._refreshing = true;
   try { let list = await buildMix(p.smart); if (S.sc.size && p.smart.sc !== false) { const sc = soundCloudPicks(await harvestSoundCloud(6).catch(() => []), Math.round(list.length * 0.4)); const out = []; list.forEach((t, i) => { out.push(t); if (i % 2 === 1 && sc.length) out.push(sc.shift()); }); list = out.concat(sc); } if (list.length) { p.ids = list.map(t => t.id); p.smart.updatedAt = Date.now(); delete p._refreshing; await savePl(p); } }
   catch (e) { console.warn(e); } finally { delete p._refreshing; }
@@ -838,8 +841,9 @@ async function refreshForYou(force) {
   if (p && !force && Date.now() - (p.smart.updatedAt || 0) < 6 * 3600e3) return p;
   if (S._fyBusy) return p; S._fyBusy = true;
   try {
-    let list = await buildForYou(50);
-    try { const scPool = await harvestSoundCloud(); const picks = soundCloudPicks(scPool, Math.round(list.length * 0.4)); if (picks.length) { const mixed = []; let k = 0; list.forEach((t, i) => { mixed.push(t); if (i % 2 === 1 && k < picks.length) mixed.push(picks[k++]); }); while (k < picks.length) mixed.push(picks[k++]); list = mixed; } } catch (e) { console.warn(e); }
+    let list = await buildForYou(G.artists.size ? 18 : 50);
+    if (G.artists.size) { try { const fam = await buildArtistMix(tasteWeights(), 40, new Set(list.map(t => t.id)), { maxArtists: 14, previewArtists: 5 }); const mixed = []; let k = 0; fam.forEach((t, i) => { mixed.push(t); if (i % 2 === 1 && k < list.length) mixed.push(list[k++]); }); list = mixed.concat(list.slice(k)); } catch (e) { console.warn(e); } }
+    else try { const scPool = await harvestSoundCloud(); const picks = soundCloudPicks(scPool, Math.round(list.length * 0.4)); if (picks.length) { const mixed = []; let k = 0; list.forEach((t, i) => { mixed.push(t); if (i % 2 === 1 && k < picks.length) mixed.push(picks[k++]); }); while (k < picks.length) mixed.push(picks[k++]); list = mixed; } } catch (e) { console.warn(e); }
     if (list.length) {
       if (!p) p = await newPlaylist(FY_NAME, [], { smart: { kind: 'foryou', updatedAt: 0 } });
       p.ids = list.map(t => t.id); p.smart.updatedAt = Date.now(); p.smart.basis = tasteSummary(); await savePl(p);
@@ -849,6 +853,7 @@ async function refreshForYou(force) {
 }
 // endless station: when For You is nearly finished, add more songs to the queue
 async function topUpStation() {
+  if (await topUpArtistStation()) return;
   if (S.ctxName !== FY_NAME || S._topUp || !online() || S.qi < S.queue.length - 3) return;
   S._topUp = true;
   try { const more = await buildForYou(14, new Set(S.queue)); const sc = soundCloudPicks((await harvestSoundCloud()).filter(t => !S.queue.includes(t.id)), 6); more.forEach((t, i) => { S.queue.push(t.id); if (i % 2 === 1 && sc.length) S.queue.push(sc.shift().id); }); } catch { } finally { S._topUp = false; }
@@ -1210,35 +1215,6 @@ function fromSound(s, artistName) {
   const t = { id, src: 'sctrack', title: s.title, artist: artistName || s.user?.username || 'SoundCloud', scUser: s.user?.username || '', genre: s.genre || '', duration: Math.round((s.duration || s.full_duration || 0) / 1000), url: s.permalink_url, artUrl: scArt(s.artwork_url || s.user?.avatar_url), link: s.permalink_url };
   S.cat.set(id, t); return t;
 }
-// Read the song list of each saved SoundCloud artist page (cached for a day).
-async function harvestSoundCloud(max = 14) {
-  const pages = [...S.sc.values()];
-  if (!pages.length || !online()) return [];
-  const out = [];
-  const stale = [];
-  for (const pg of pages) {
-    const c = await DB.get('meta', 'sct:' + pg.id);
-    if (c && Date.now() - c.at < 86400e3) c.tracks.forEach(t => { S.cat.set(t.id, S.tracks.get(t.id) || t); out.push(S.tracks.get(t.id) || t); });
-    else stale.push(pg);
-  }
-  const weight = pg => T.artists['n:' + pg.title]?.w || 0;
-  stale.sort((a, b) => weight(b) - weight(a));
-  if (stale.length) {
-    try {
-      await scApi();
-      const box = $('#scHarvest');
-      for (const pg of stale.slice(0, max)) {
-        box.innerHTML = ''; const f = scFrame('scH', pg.url, box); const w = SC.Widget(f);
-        const sounds = await new Promise(res => { const to = setTimeout(() => res([]), 9000); w.bind(SC.Widget.Events.READY, () => setTimeout(() => w.getSounds(s => { clearTimeout(to); res(s || []); }), 1200)); });
-        const list = sounds.filter(s => s && s.title && s.permalink_url && s.streamable !== false && s.policy !== 'BLOCK' && s.policy !== 'SNIP').slice(0, 30).map(s => fromSound(s, pg.title));
-        await DB.put('meta', 'sct:' + pg.id, { at: Date.now(), tracks: list });
-        out.push(...list);
-      }
-      box.innerHTML = '';
-    } catch (e) { console.warn('SoundCloud harvest', e); }
-  }
-  return out;
-}
 function soundCloudPicks(pool, n) {
   const byArtist = {};
   pool.forEach(t => (byArtist[t.artist] = byArtist[t.artist] || []).push(t));
@@ -1270,6 +1246,131 @@ async function scPlay(t) {
 function scStop() { if (SCW.player) { try { SCW.player.pause(); } catch { } } SCW.playing = false; npEl.classList.remove('sc-on'); const b = $('#npSc'); if (b) b.hidden = true; }
 const isSc = () => S.current && S.current.src === 'sctrack';
 
+/* ---------- your artists: mixes and artist stations built from music you already play ---------- */
+// Like Spotify's Daily Mixes and artist radio: a mix is your artists from a set of your own playlists plus their
+// closest neighbours; a station is one artist (about 40% of songs) with the artists you play alongside them.
+const G = { artists: new Map(), mixes: [], stations: [] };
+function setGraph(g) { G.artists = new Map((g.artists || []).map(x => [x.n.toLowerCase(), x])); G.mixes = g.mixes || []; G.stations = g.stations || []; }
+async function loadGraph() { const g = await DB.get('meta', 'graph'); if (g) setGraph(g); }
+const gArtist = n => G.artists.get(String(n || '').toLowerCase());
+const scPageFor = n => [...S.sc.values()].find(p => (p.title || '').toLowerCase() === String(n || '').toLowerCase());
+const reuse = t => { const x = S.tracks.get(t.id) || t; S.cat.set(t.id, x); return x; };
+
+// One SoundCloud artist page at a time, through a hidden SoundCloud player (cached for a day)
+let scChain = Promise.resolve();
+function scPageTracks(pg) {
+  const run = async () => {
+    const c = await DB.get('meta', 'sct:' + pg.id);
+    if (c && (Date.now() - c.at < 86400e3 || !online())) return c.tracks.map(reuse);
+    if (!online()) return [];
+    await scApi();
+    const box = $('#scHarvest'); box.innerHTML = ''; const w = SC.Widget(scFrame('scH', pg.url, box));
+    const sounds = await new Promise(res => { const to = setTimeout(() => res([]), 9000); w.bind(SC.Widget.Events.READY, () => setTimeout(() => w.getSounds(s => { clearTimeout(to); res(s || []); }), 1200)); });
+    box.innerHTML = '';
+    const list = sounds.filter(s => s && s.title && s.permalink_url && s.streamable !== false && s.policy !== 'BLOCK' && s.policy !== 'SNIP').slice(0, 30).map(s => fromSound(s, pg.title));
+    if (list.length || !c) await DB.put('meta', 'sct:' + pg.id, { at: Date.now(), tracks: list });
+    return list.length ? list : (c?.tracks || []).map(reuse);
+  };
+  const p = scChain.then(run, run); scChain = p.catch(() => { }); return p;
+}
+async function harvestSoundCloud(max = 14) {
+  const pages = [...S.sc.values()].filter(pg => !G.artists.size || gArtist(pg.title));
+  if (!pages.length) return [];
+  const out = [], stale = [];
+  for (const pg of pages) { const c = await DB.get('meta', 'sct:' + pg.id); if (c && Date.now() - c.at < 86400e3) out.push(...c.tracks.map(reuse)); else stale.push(pg); }
+  if (!online()) return out;
+  const weight = pg => (T.artists['n:' + pg.title]?.w || 0) + (gArtist(pg.title)?.w || 0) / 10;
+  stale.sort((a, b) => weight(b) - weight(a));
+  for (const pg of stale.slice(0, max)) { try { await scApi(); out.push(...await scPageTracks(pg)); } catch (e) { console.warn('SoundCloud', e); break; } }
+  return out;
+}
+
+// Apple's 30-second previews for an artist, paced so Apple's search doesn't block us (cached for a week)
+let itChain = Promise.resolve(), itLast = 0;
+function artistPreviews(name) {
+  const run = async () => {
+    const k = 'itn:' + name.toLowerCase(); const c = await DB.get('meta', k);
+    if (c && (Date.now() - c.at < 7 * 86400e3 || !online())) return c.tracks.map(reuse);
+    if (!online()) return [];
+    const wait = itLast + 2200 - Date.now(); if (wait > 0) await sleep(wait); itLast = Date.now();
+    try { const nn = norm(name); const l = (await itunes(name, 30)).filter(t => norm(t.artist).includes(nn)); await DB.put('meta', k, { at: Date.now(), tracks: l }); return l; }
+    catch { return (c?.tracks || []).map(reuse); }
+  };
+  const p = itChain.then(run, run); itChain = p.catch(() => { }); return p;
+}
+// Everything Tonebox can play for one artist: SoundCloud page, Audius, your files, then previews to fill gaps
+async function artistPool(name, previews = true) {
+  const nn = norm(name), parts = [];
+  const pg = scPageFor(name); if (pg) parts.push(scPageTracks(pg).catch(() => []));
+  const au = Object.values(T.artists).find(v => v.id && norm(v.name) === nn);
+  if (au && online()) parts.push(aud('/users/' + encodeURIComponent(au.id) + '/tracks', { sort: 'plays', limit: 20 }).then(audTracks).catch(() => []));
+  let out = libTracks().filter(t => isPlayable(t) && norm(t.artist).includes(nn));
+  (await Promise.all(parts)).forEach(l => { out = out.concat(l); });
+  if (previews && out.length < 12) out = out.concat(await artistPreviews(name));
+  const seen = new Set();
+  return out.filter(t => { const k = norm(t.title); if (!k || seen.has(k) || T.skipped[t.id]) return false; seen.add(k); return true; });
+}
+// Weighted, endless-feeling mix: never the same artist twice in a row, songs you heard lately go last
+async function buildArtistMix(weights, n = 50, exclude = new Set(), opts = {}) {
+  const chosen = weights.filter(x => x && x[0]).slice(0, opts.maxArtists || 12);
+  const pools = [];
+  for (let i = 0; i < chosen.length; i++) {
+    const [name, w] = chosen[i];
+    const list = shuffleArr(await artistPool(name, i < (opts.previewArtists ?? 6)).catch(() => [])).filter(t => !exclude.has(t.id));
+    list.sort((a, b) => (T.heard[a.id] ? 1 : 0) - (T.heard[b.id] ? 1 : 0));
+    if (list.length) pools.push([name, w, list]);
+  }
+  const out = []; let last = '';
+  while (out.length < n) {
+    const live = pools.filter(p => p[2].length); if (!live.length) break;
+    const cand = live.filter(p => p[0] !== last).length ? live.filter(p => p[0] !== last) : live;
+    let r = Math.random() * cand.reduce((s, p) => s + p[1], 0);
+    const pick = cand.find(p => (r -= p[1]) <= 0) || cand[0];
+    out.push(pick[2].shift()); last = pick[0];
+  }
+  return out;
+}
+function stationWeights(name) {
+  const g = gArtist(name);
+  let sim = (g?.sim || []).slice(0, 7);
+  if (!sim.length) sim = [...G.artists.values()].filter(x => x.n.toLowerCase() !== String(name).toLowerCase() && (!g || x.g === g.g)).slice(0, 6).map(x => [x.n, 0.5]);
+  const tot = sim.reduce((s, x) => s + x[1], 0) || 1;
+  return [[g?.n || name, tot * 0.7], ...sim];
+}
+function mixWeights(m) {
+  const top = m.artists.slice(0, 14); const max = top[0]?.[1] || 1; const have = new Set(top.map(x => x[0]));
+  const out = top.map(([n, c]) => [n, 0.3 + c / max]);
+  top.slice(0, 3).forEach(([n]) => (gArtist(n)?.sim || []).slice(0, 2).forEach(([s]) => { if (!have.has(s)) { have.add(s); out.push([s, 0.25]); } }));
+  return out;
+}
+function tasteWeights() {
+  const top = topOf(T.artists, 10, v => v.w).map(x => [x[2].name, x[1]]).filter(([n]) => !G.artists.size || gArtist(n));
+  const have = new Set(top.map(x => x[0])); const out = top.slice();
+  top.slice(0, 4).forEach(([n, w]) => (gArtist(n)?.sim || []).slice(0, 3).forEach(([s]) => { if (!have.has(s)) { have.add(s); out.push([s, w * 0.35]); } }));
+  return out;
+}
+const stName = n => n + ' station';
+async function playStation(name) {
+  if (!online()) return toast('Stations need the internet.');
+  toast(`Starting your ${name} station…`, 4000);
+  const list = await buildArtistMix(stationWeights(name), 24, new Set(), { maxArtists: 8, previewArtists: 4 });
+  if (!list.length) return toast(`Couldn’t find songs for ${name} right now.`);
+  playList(list.map(t => t.id), 0, stName(name));
+  S.station = { name };
+}
+async function topUpArtistStation() {
+  if (!S.station || S.ctxName !== stName(S.station.name) || S._topUp || !online() || S.qi < S.queue.length - 3) return false;
+  S._topUp = true;
+  try { const more = await buildArtistMix(stationWeights(S.station.name), 15, new Set(S.queue), { maxArtists: 8, previewArtists: 4 }); more.forEach(t => S.queue.push(t.id)); }
+  catch { } finally { S._topUp = false; }
+  return true;
+}
+function stationsShelf() {
+  if (!G.stations.length) return '';
+  return `<div class="section"><div class="section-head"><h2>Your stations</h2></div><div class="shelf">${G.stations.map(n => { const pg = scPageFor(n); return cardHTML('station', { n }, artBox(online() ? pg?.artUrl : '', n, '', true), n, 'Station', true); }).join('')}</div></div>`;
+}
+
+
 /* ---------- one-tap setup from a private link ---------- */
 // The link carries a key after # (never sent to the server). The matching file in setup/ is encrypted with it.
 function parseSetup(str) { const m = String(str || '').match(/#?setup\.([a-f0-9]{8,64})\.([A-Za-z0-9_-]{20,})/); return m ? { id: m[1], key: m[2] } : null; }
@@ -1288,14 +1389,19 @@ async function runSetup(ref) {
     prog('Unlocking your music…');
     const data = await decryptSetup(ref);
     if (data.soundcloud?.length) { prog(`Adding ${data.soundcloud.length} SoundCloud artist pages…`); await addSoundCloudMany(JSON.stringify({ soundcloud: data.soundcloud }), true); }
-    if (data.apple) { const f = new File([JSON.stringify(data.apple)], 'tonebox-apple-music.json', { type: 'application/json' }); await importApple([f], { quiet: true, prog }); }
-    prog('Making your mood mixes…');
-    for (const m of (data.moods || [])) { if (![...S.playlists.values()].some(p => p.name === m.name)) { const p = await newPlaylist(m.name, [], { smart: { moods: m.moods, genres: m.genres || [], fresh: true, updatedAt: 0 } }); await refreshSmart(p); } }
+    if (data.graph) { setGraph(data.graph); await DB.put('meta', 'graph', data.graph); }
+    if (data.apple && !(T.apple && T.apple.songs && S.playlists.size > 5)) { const f = new File([JSON.stringify(data.apple)], 'tonebox-apple-music.json', { type: 'application/json' }); await importApple([f], { quiet: true, prog }); }
+    const OLD = ['Late night drive', 'Workout', 'Chill', 'Feel good', 'In my feelings', 'Focus'];
+    for (const p of [...S.playlists.values()]) if (p.smart && p.smart.kind !== 'foryou' && (p.smart.kind === 'mix' || OLD.includes(p.name))) { S.playlists.delete(p.id); await DB.del('playlists', p.id); }
+    const mixes = data.graph?.mixes || [];
+    for (let i = 0; i < mixes.length; i++) { const m = mixes[i]; prog(`Making your mixes: ${m.name} (${i + 1} of ${mixes.length})…`); const p = await newPlaylist(m.name, [], { smart: { kind: 'mix', artists: m.artists, from: m.from, updatedAt: 0 } }); await refreshSmart(p); }
+    if (!mixes.length) prog('Making your mood mixes…');
+    for (const m of (mixes.length ? [] : data.moods || [])) { if (![...S.playlists.values()].some(p => p.name === m.name)) { const p = await newPlaylist(m.name, [], { smart: { moods: m.moods, genres: m.genres || [], fresh: true, updatedAt: 0 } }); await refreshSmart(p); } }
     prog('Building your For You station…');
     await refreshForYou(true);
     await DB.put('meta', 'setupDone', { id: ref.id, at: Date.now() });
-    openSheet(`<p class="sheet-title">You’re all set</p><p class="help">Your taste, playlists, SoundCloud artists, mood mixes and For You station are ready.</p><div class="btn-row" style="margin-top:12px"><button class="btn primary" data-a="playFY">${I.play} Play For you</button><button class="btn" data-a="closeSheet">Look around</button></div>`);
-    setTab('home');
+    openSheet(`<p class="sheet-title">You’re all set</p><p class="help">Your taste, playlists, SoundCloud artists, mixes, artist stations and For You station are ready.</p><div class="btn-row" style="margin-top:12px"><button class="btn primary" data-a="playFY">${I.play} Play For you</button><button class="btn" data-a="closeSheet">Look around</button></div>`);
+    setTab('home'); render();
   } catch (e) { console.error(e); openSheet(`<p class="sheet-title">Setup stopped</p><p class="help">${esc(e.message || e)}</p><div class="btn-row"><button class="btn primary" data-a="closeSheet">OK</button></div>`); }
 }
 function setupSheet() {
@@ -1307,8 +1413,9 @@ function setupSheet() {
 async function render() {
   S.ctx = {};
   const v = view(); const fn = V[v.v] || V.home;
+  const tok = S.renderTok = (S.renderTok || 0) + 1;
   const r = await fn(v);
-  if (view() !== v) return;
+  if (view() !== v || tok !== S.renderTok) return;
   $('#viewTitle').textContent = r.title; $('#backBtn').hidden = S.stack.length <= 1;
   $('#main').innerHTML = r.html;
   if (r.after) r.after();
@@ -1326,6 +1433,7 @@ function trackMenu(t, pl, pi) {
   if (t.src === 'audius' && !inLib) h += act('mAdd', I.add, 'Add to library', { id: t.id });
   if (t.src === 'audius') h += off ? act('mUndl', I.trash, 'Remove offline copy', { id: t.id }) : act('mDl', I.dl, busy ? 'Saving…' : 'Save for offline', { id: t.id });
   h += act('mAddPl', I.list, 'Add to a playlist', { id: t.id });
+  if (t.src !== 'radio' && t.artist) { const sn = gArtist(t.artist)?.n || (t.src === 'sctrack' ? t.artist : String(t.artist).split(/\s+(?:feat\.?|ft\.?|&|x)\s+|,\s+/i)[0]); h += act('station', I.spark, `Start ${sn} station`, { n: sn }); }
   if (pl) { h += act('mMove', I.up, 'Move up', { pl, pi, d: -1 }) + act('mMove', I.dn, 'Move down', { pl, pi, d: 1 }) + act('mRmPl', I.x, 'Remove from this playlist', { pl, pi }); }
   h += t.src === 'audius' ? act('mArtist', I.user, 'Go to artist', { id: t.artistId }) : act('artistLocal', I.user, 'Go to artist', { name: t.albumArtist || t.artist });
   if (t.src === 'local' && t.album) h += act('album', I.disc, 'Go to album', { key: ((t.albumArtist || t.artist) + '|' + t.album).toLowerCase() });
@@ -1421,7 +1529,7 @@ const A = {
   lyrics: () => toggleLyrics(),
   lyrSeek: d => { const l = LY.lines[+d.i]; if (l) { audio.currentTime = l.t; LY.userScroll = false; if (audio.paused) audio.play().catch(() => { }); } },
   carToggle: () => { S.carLyrics = !S.carLyrics; savePrefs(); closeSheet(); if (S.carLyrics) { loadLyricsFor(S.current); syncLyric(true); toast('The current lyric line now shows on CarPlay and the lock screen.'); } else { if (S.current) setMediaSession(S.current); toast('Car and lock screen show the song title again.'); } },
-  setupLink: () => setupSheet(), appleImport: () => appleSheet(), pickApple: () => $('#appleIn').click(),
+  station: d => { closeSheet(); playStation(d.n); }, setupLink: () => setupSheet(), appleImport: () => appleSheet(), pickApple: () => $('#appleIn').click(),
   taste: () => tasteSheet(), tastePick: () => tastePick(),
   tasteReset: () => confirmSheet('Start over?', 'Tonebox forgets what it learned about your taste. Your library and playlists stay.', 'Start over', async () => { Object.assign(T, { artists: {}, genres: {}, moods: {}, heard: {}, skipped: {}, events: 0, at: Date.now() }); saveTaste(); render(); toast('Taste reset.'); }),
   playFY: async () => { let p = forYouPl(); if (!p || !p.ids.length) { toast('Building your station…'); p = await refreshForYou(true); } if (p && p.ids.length) playList(p.ids, 0, FY_NAME); else toast(online() ? 'Play a few songs first so Tonebox can learn your taste.' : 'Connect to the internet to build your station.'); },
