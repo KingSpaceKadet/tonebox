@@ -236,3 +236,14 @@ a { color: var(--accent); }
 .check input { width: 20px; height: 20px; accent-color: var(--accent); }
 .hero .btn { margin-top: 2px; min-width: 130px; }
 @media (max-width: 380px) { .moods { grid-template-columns: 1fr 1fr; } }
+
+/* For you station */
+.fy-card { border-radius: 16px; padding: 20px; display: flex; flex-direction: column; gap: 14px; color: #fff;
+  background: radial-gradient(120% 140% at 0% 0%, #F2A93B 0%, #C2477A 45%, #3B2C7A 100%); }
+.fy-card .eyebrow { color: rgba(255,255,255,.8); }
+.fy-card h3 { font: 800 30px/1.05 var(--display); margin: 2px 0 4px; letter-spacing: -.02em; }
+.fy-card p { margin: 0; color: rgba(255,255,255,.9); font-size: 14px; }
+.fy-card .btn { background: rgba(255,255,255,.2); color: #fff; }
+.fy-card .btn.primary { background: #fff; color: #1C1206; }
+.meter { flex: 0 0 45%; height: 6px; border-radius: 6px; background: var(--surface-2); overflow: hidden; align-self: center; }
+.meter i { display: block; height: 100%; background: var(--accent); border-radius: 6px; }

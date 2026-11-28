@@ -1,6 +1,6 @@
 /* Tonebox 0.1.0 — an ad-free music player. Your files, the Audius catalog, live radio. */
 'use strict';
-const VERSION = '0.2.0';
+const VERSION = '0.3.0';
 const APP = 'tonebox';
 const AUD = 'https://api.audius.co/v1';
 const RADIO = 'https://de1.api.radio-browser.info/json';
@@ -102,6 +102,7 @@ async function loadAll() {
   await Promise.all(artKeys.map(async k => { const b = await DB.get('art', k); if (b) S.artUrls.set(k, URL.createObjectURL(b)); }));
   if (prefs) { S.shuffle = !!prefs.shuffle; S.repeat = prefs.repeat || 'off'; }
   ((await DB.get('meta', 'follows')) || []).forEach(a => S.follows.set(String(a.id), a));
+  await loadTaste();
 }
 const saveTrack = t => DB.put('tracks', t.id, t).catch(e => console.warn(e));
 const savePrefs = () => DB.put('meta', 'prefs', { shuffle: S.shuffle, repeat: S.repeat }).catch(() => {});
@@ -266,7 +267,7 @@ function queueDownload(list) {
   if (!list.length) return toast('Already saved for offline.');
   if (!online()) return toast('Connect to the internet to save songs for offline.');
   requestPersist();
-  list.forEach(t => { addToLibrary(t, true); S.dl.push(t); });
+  list.forEach(t => { addToLibrary(t, true); S.dl.push(t); learn(t, 2, 'save'); });
   toast(list.length > 1 ? `Saving ${list.length} songs for offline…` : 'Saving for offline…');
   runDownloads();
 }
@@ -324,11 +325,12 @@ async function loadIndex(i, autoplay) {
   if (S.srcUrl && S.srcUrl.startsWith('blob:')) URL.revokeObjectURL(S.srcUrl);
   S.srcUrl = src; audio.src = src;
   if (autoplay) audio.play().catch(e => { if (e.name !== 'AbortError') console.warn(e); });
-  updateNowPlaying(); setMediaSession(t); markRows();
+  updateNowPlaying(); setMediaSession(t); markRows(); topUpStation();
 }
 function toggle() { if (!S.current) { const ids = [...S.tracks.values()].filter(isPlayable).map(t => t.id); return playList(ids, 0, 'Your library', { shuffle: true, random: true }); } audio.paused ? audio.play().catch(() => { }) : audio.pause(); }
 function next(auto) {
   if (!S.queue.length) return;
+  if (!auto && S.current && S.current.src !== 'radio' && audio.currentTime < 25 && (S.current.duration || 0) > 60) learn(S.current, -2, 'skip');
   if (S.current?.src === 'radio' && S.queue.length === 1) return;
   if (auto && S.repeat === 'one') { audio.currentTime = 0; audio.play(); return; }
   let i = S.qi + 1;
@@ -352,7 +354,7 @@ function addQueue(t) { if (!S.queue.length) return playList([t.id], 0, 'Queue');
 
 audio.addEventListener('play', updatePlayState);
 audio.addEventListener('pause', updatePlayState);
-audio.addEventListener('ended', () => { if (S.sleepEndOfTrack) { S.sleepEndOfTrack = false; updateSleep(); updatePlayState(); return; } next(true); });
+audio.addEventListener('ended', () => { learn(S.current, 1.5, 'done'); if (S.sleepEndOfTrack) { S.sleepEndOfTrack = false; updateSleep(); updatePlayState(); return; } next(true); });
 audio.addEventListener('error', () => {
   if (!audio.src || audio.src === SILENT || !S.current) return;
   const t = S.current;
@@ -362,7 +364,7 @@ audio.addEventListener('error', () => {
 audio.addEventListener('timeupdate', () => {
   const t = S.current; if (!t) return;
   if (!S.counted && audio.currentTime > 10) {
-    S.counted = true; t.plays = (t.plays || 0) + 1; t.lastPlayed = Date.now();
+    S.counted = true; t.plays = (t.plays || 0) + 1; t.lastPlayed = Date.now(); learn(t, 1, 'play');
     if (S.tracks.has(t.id)) saveTrack(t); else if (S.stations.has(t.id)) DB.put('stations', t.id, t);
   }
   updateProgress();
@@ -473,6 +475,9 @@ V.home = async () => {
   const added = lib.slice().sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0)).slice(0, 12);
   const loved = lib.filter(t => t.loved).length;
   let html = `<div class="view"><p class="eyebrow" style="margin:0">${greet}</p>`;
+  const fy = forYouPl();
+  html += tasteReady() || fy ? `<div class="fy-card" id="fyCard"><div class="fy-txt"><span class="eyebrow">Your station</span><h3>For you</h3><p id="fyBasis">${fy ? `${fy.ids.length} songs picked from ${esc(fy.smart.basis || 'your listening')}` : 'Building from what you listen to…'}</p></div><div class="btn-row"><button class="btn primary" data-a="playFY">${I.play} Play</button><button class="btn" data-a="openFY">Open</button><button class="btn" data-a="taste">Your taste</button></div></div>`
+    : `<div class="fy-card"><div class="fy-txt"><span class="eyebrow">Your station</span><h3>For you</h3><p>A station that learns what you like from every song you finish, skip, love or save, and keeps updating itself.</p></div><div class="btn-row"><button class="btn primary" data-a="tastePick">Pick genres to start</button></div></div>`;
   html += `<div class="tiles">
     <button class="tile" data-a="nav" data-v="loved">${artBox('', 'Loved', '', false).replace('<span class="art-glyph">L</span>', I.heartFill)}<span>Loved songs</span></button>
     <button class="tile" data-a="shuffleAll">${artBox('', 'Mix', '', false).replace('<span class="art-glyph">M</span>', I.shuffle)}<span>Shuffle library</span></button>
@@ -492,6 +497,7 @@ V.home = async () => {
   html += `<p class="credit">Online music from <a href="https://audius.co" target="_blank" rel="noopener">Audius</a> and stations from <a href="https://www.radio-browser.info" target="_blank" rel="noopener">Radio Browser</a>. No ads, no account.</p></div>`;
   return { title: 'Home', html, after: async () => {
     if (!online()) return;
+    refreshForYou().then(p => { const el = $('#fyBasis'); if (el && p) el.textContent = `${p.ids.length} songs picked from ${p.smart.basis || 'your listening'}`; });
     refreshAllSmart();
     followNew().then(l => { const el = $('#homeNew'); if (el) el.querySelector('.spinner')?.replaceWith(Object.assign(document.createElement('div'), { innerHTML: l.length ? rowsHTML(l.slice(0, 6), 'New from artists you follow') : '<p class="muted">No new releases from the artists you follow in the last two months.</p>' })); markRows(); }).catch(() => { });
     freshPicks().then(l => { const el = $('#homeFresh'); if (el) el.querySelector('.spinner')?.replaceWith(Object.assign(document.createElement('div'), { className: 'shelf', innerHTML: l.slice(0, 16).map(t => { const k = ctxKey(l.map(x => x.id), 'Fresh releases'); return `<button class="card" data-a="playCtx" data-k="${k}" data-i="${l.indexOf(t)}">${artHTML(t, '')}<b>${esc(t.title)}</b><small>${esc(t.artist)}</small></button>`; }).join('') })); }).catch(() => { const el = $('#homeFresh'); if (el) el.remove(); });
@@ -634,7 +640,7 @@ V.playlist = async ({ id }) => {
   if (p.smart && online() && Date.now() - (p.smart.updatedAt || 0) > 12 * 3600e3 && !p._refreshing) { refreshSmart(p).then(() => { if (view().id === id) render(); }); }
   const list = p.ids.map(getT).filter(Boolean); const first = list[0];
   const missing = p.ids.length - list.length;
-  const smartLine = p.smart ? `<p class="muted small" style="margin:0">${I.spark} Auto-updating mood mix · ${esc([...(p.smart.moods || []), ...(p.smart.genres || [])].join(', '))}${p.smart.updatedAt ? ' · updated ' + ago(p.smart.updatedAt) : ''}</p>` : '';
+  const smartLine = p.smart?.kind === 'foryou' ? `<p class="muted small" style="margin:0">${I.spark} Learns from your listening${p.smart.basis ? ' · ' + esc(p.smart.basis) : ''} · updated ${ago(p.smart.updatedAt)}</p>` : p.smart ? `<p class="muted small" style="margin:0">${I.spark} Auto-updating mood mix · ${esc([...(p.smart.moods || []), ...(p.smart.genres || [])].join(', '))}${p.smart.updatedAt ? ' · updated ' + ago(p.smart.updatedAt) : ''}</p>` : '';
   return { title: p.name, html: `<div class="view"><div class="hero">${first ? artHTML(first, '') : artBox('', p.name, '')}<h2>${esc(p.name)}</h2><p>${list.length} songs · ${fmt(list.reduce((s, t) => s + (t.duration || 0), 0))}</p>${smartLine}</div>
     ${list.length ? playButtons(list, p.name) : ''}<div class="btn-row"><button class="btn" data-a="dlCtx" data-k="${ctxKey(list.map(t => t.id), '')}">${I.dl} Save offline</button>${p.smart ? `<button class="btn" data-a="smartRefresh" data-id="${esc(id)}">${I.spark} New mix</button>` : ''}<button class="btn" data-a="plMenu" data-id="${esc(id)}">${I.more} Edit</button></div>
     ${list.length ? rowsHTML(list, p.name, { pl: id }) : `<div class="empty">${I.list}<p>Add songs with the ••• button on any song.</p></div>`}${missing ? `<p class="muted small">${missing} song${missing > 1 ? 's are' : ' is'} no longer available.</p>` : ''}</div>` };
@@ -675,6 +681,7 @@ async function buildMix({ moods = [], genres = [], fresh = true }) {
 }
 async function refreshSmart(p) {
   if (!p.smart || !online()) return;
+  if (p.smart.kind === 'foryou') return refreshForYou(true);
   p._refreshing = true;
   try { const list = await buildMix(p.smart); if (list.length) { p.ids = list.map(t => t.id); p.smart.updatedAt = Date.now(); delete p._refreshing; await savePl(p); } }
   catch (e) { console.warn(e); } finally { delete p._refreshing; }
@@ -738,6 +745,126 @@ function moodBuilder() {
   };
 }
 
+/* ---------- taste profile and the For You station ---------- */
+// Every play, finish, skip, love, save and playlist add nudges a score for that song's artist, genre and mood.
+// Scores fade by 3% a day so recent listening counts more. All of this stays on the phone.
+const T = { artists: {}, genres: {}, moods: {}, heard: {}, skipped: {}, events: 0, at: Date.now() };
+async function loadTaste() { const t = await DB.get('meta', 'taste'); if (t) Object.assign(T, t); decayTaste(); }
+let tasteTimer;
+const saveTaste = () => { clearTimeout(tasteTimer); tasteTimer = setTimeout(() => DB.put('meta', 'taste', T).catch(() => { }), 800); };
+function decayTaste() {
+  const days = (Date.now() - (T.at || Date.now())) / 86400e3; if (days < 0.25) return;
+  const f = Math.pow(0.97, days);
+  for (const m of [T.artists, T.genres, T.moods]) for (const k in m) { if (typeof m[k] === 'object') { m[k].w *= f; if (Math.abs(m[k].w) < 0.05) delete m[k]; } else { m[k] *= f; if (Math.abs(m[k]) < 0.05) delete m[k]; } }
+  const cut = Date.now() - 30 * 86400e3; for (const k in T.heard) if (T.heard[k] < cut) delete T.heard[k];
+  for (const k in T.skipped) if (T.skipped[k] < cut) delete T.skipped[k];
+  T.at = Date.now();
+}
+function learn(t, w, why) {
+  if (!t || t.src === 'radio') return;
+  const ak = t.artistId ? 'a:' + t.artistId : 'n:' + t.artist;
+  const a = T.artists[ak] || (T.artists[ak] = { name: t.artist, id: t.artistId || null, w: 0 }); a.w = Math.max(-6, Math.min(60, a.w + w));
+  if (t.genre) T.genres[t.genre] = Math.max(-6, Math.min(60, (T.genres[t.genre] || 0) + w * 0.6));
+  if (t.mood) T.moods[t.mood] = Math.max(-6, Math.min(60, (T.moods[t.mood] || 0) + w * 0.5));
+  if (why === 'play') T.heard[t.id] = Date.now();
+  if (why === 'skip') T.skipped[t.id] = Date.now();
+  T.events++; saveTaste();
+}
+const topOf = (obj, n, val = v => v) => Object.entries(obj).map(([k, v]) => [k, val(v), v]).filter(x => x[1] > 0.3).sort((a, b) => b[1] - a[1]).slice(0, n);
+const tasteReady = () => T.events >= 3 || Object.keys(T.genres).length > 0;
+function tasteSummary() {
+  const a = topOf(T.artists, 3, v => v.w).map(x => x[2].name), g = topOf(T.genres, 3).map(x => x[0]);
+  return [...g, ...a].slice(0, 4).join(', ');
+}
+async function buildForYou(count = 50, exclude = new Set()) {
+  decayTaste();
+  const artists = topOf(T.artists, 6, v => v.w).filter(x => x[2].id);
+  const genres = topOf(T.genres, 3), moods = topOf(T.moods, 2);
+  const calls = [];
+  // 1) artists you play most
+  artists.forEach(([, , a]) => calls.push(aud('/users/' + encodeURIComponent(a.id) + '/tracks', { sort: 'plays', limit: 15 }).then(l => ({ src: 'fav', l }))));
+  // 2) artists similar to them (discovery)
+  artists.slice(0, 3).forEach(([, , a]) => calls.push(aud('/users/' + encodeURIComponent(a.id) + '/related', { limit: 6 }).then(async us => {
+    const picks = shuffleArr(us || []).slice(0, 3);
+    const r = await Promise.allSettled(picks.map(u => aud('/users/' + encodeURIComponent(u.id) + '/tracks', { sort: 'plays', limit: 6 })));
+    return { src: 'new', l: r.flatMap(x => x.status === 'fulfilled' ? x.value : []) };
+  })));
+  // 3) your genres and moods, popular and fresh
+  genres.forEach(([g]) => {
+    calls.push(aud('/tracks/trending', { genre: g, time: 'month', limit: 25 }).then(l => ({ src: 'genre', l })));
+    const m = moods.length ? moods[Math.floor(Math.random() * moods.length)][0] : '';
+    calls.push(aud('/tracks/search', { query: '', genre: g, mood: m, sort_method: 'recent', limit: 60 }).then(l => ({ src: 'fresh', l: l.filter(t => (t.play_count || 0) >= 3) })));
+  });
+  if (!calls.length) calls.push(aud('/tracks/trending', { time: 'week', limit: 50 }).then(l => ({ src: 'genre', l })));
+  const res = await Promise.allSettled(calls);
+  const seen = new Set(exclude), scored = [];
+  const lovedIds = new Set(libTracks().filter(t => t.loved).map(t => t.id));
+  for (const r of res) {
+    if (r.status !== 'fulfilled') continue;
+    for (const t of audTracks(r.value.l)) {
+      const key = (t.title + '|' + t.artist).toLowerCase();
+      if (seen.has(t.id) || seen.has(key) || T.skipped[t.id]) continue; seen.add(t.id); seen.add(key);
+      const aw = T.artists['a:' + t.artistId]?.w || 0;
+      if (aw < -2) continue;
+      let s = aw * 0.6 + (T.genres[t.genre] || 0) * 0.5 + (T.moods[t.mood] || 0) * 0.4;
+      s += { fav: 2, new: 3, genre: 1, fresh: 1.5 }[r.value.src] || 0;   // reward discovery a little
+      s += Math.log10(1 + (t.pc || 0)) * 0.6;
+      if (T.heard[t.id]) s -= (Date.now() - T.heard[t.id] < 3 * 86400e3) ? 8 : 2; // avoid repeats from the last few days
+      if (lovedIds.has(t.id)) s += 3;
+      s += Math.random() * 4; // keep it changing
+      scored.push([s, t]);
+    }
+  }
+  scored.sort((a, b) => b[0] - a[0]);
+  const per = {}, out = [];
+  for (const [, t] of scored) { if ((per[t.artist] = (per[t.artist] || 0) + 1) > 3) continue; out.push(t); if (out.length >= count) break; }
+  // spread artists out so the same name never plays twice in a row
+  for (let i = 1; i < out.length; i++) if (out[i].artist === out[i - 1].artist) { const j = out.findIndex((x, k) => k > i && x.artist !== out[i - 1].artist); if (j > 0) [out[i], out[j]] = [out[j], out[i]]; }
+  return out;
+}
+const FY_NAME = 'For you';
+function forYouPl() { return [...S.playlists.values()].find(p => p.smart?.kind === 'foryou'); }
+async function refreshForYou(force) {
+  if (!online() || !tasteReady()) return null;
+  let p = forYouPl();
+  if (p && !force && Date.now() - (p.smart.updatedAt || 0) < 6 * 3600e3) return p;
+  if (S._fyBusy) return p; S._fyBusy = true;
+  try {
+    const list = await buildForYou(50);
+    if (list.length) {
+      if (!p) p = await newPlaylist(FY_NAME, [], { smart: { kind: 'foryou', updatedAt: 0 } });
+      p.ids = list.map(t => t.id); p.smart.updatedAt = Date.now(); p.smart.basis = tasteSummary(); await savePl(p);
+    }
+  } catch (e) { console.warn(e); } finally { S._fyBusy = false; }
+  return p;
+}
+// endless station: when For You is nearly finished, add more songs to the queue
+async function topUpStation() {
+  if (S.ctxName !== FY_NAME || S._topUp || !online() || S.qi < S.queue.length - 3) return;
+  S._topUp = true;
+  try { const more = await buildForYou(20, new Set(S.queue)); more.forEach(t => S.queue.push(t.id)); } catch { } finally { S._topUp = false; }
+}
+function tasteSheet() {
+  const a = topOf(T.artists, 8, v => v.w), g = topOf(T.genres, 8), m = topOf(T.moods, 6);
+  const bar = (k, v, max) => `<div class="kv"><span>${esc(k)}</span><span class="meter"><i style="width:${Math.round(v / max * 100)}%"></i></span></div>`;
+  const block = (title, rows, label) => rows.length ? `<p class="help" style="margin:14px 0 2px"><b>${title}</b></p>${rows.map(r => bar(label(r), r[1], rows[0][1])).join('')}` : '';
+  openSheet(`<p class="sheet-title">Your taste</p><p class="help">Tonebox learns from what you play to the end, skip, love, save and add to playlists. Recent listening counts most. This stays on your phone.</p>
+    ${tasteReady() ? block('Artists', a, r => r[2].name) + block('Genres', g, r => r[0]) + block('Moods', m, r => r[0]) : '<p class="help">Not enough listening yet. Play a few songs, or tell Tonebox what you like.</p>'}
+    <div class="btn-row" style="margin-top:16px"><button class="btn" data-a="tastePick">Pick genres I like</button><button class="btn danger" data-a="tasteReset">Start over</button></div>`);
+}
+function tastePick() {
+  const sel = new Set(topOf(T.genres, 10).map(x => x[0]));
+  openSheet(`<p class="sheet-title">What do you like?</p><p class="help">Pick a few genres to get your For You station started. Your listening takes over from there.</p><div class="wrap-chips" id="tpG">${GENRES.slice(1).map(g => `<button type="button" class="chip ${sel.has(g) ? 'on' : ''}" data-g="${esc(g)}">${esc(g)}</button>`).join('')}</div><div class="btn-row" style="margin-top:16px"><button class="btn" data-a="closeSheet">Cancel</button><button class="btn primary" id="tpGo">Build my station</button></div>`);
+  $('#tpG').addEventListener('click', e => { const b = e.target.closest('.chip'); if (!b) return; e.stopPropagation(); const g = b.dataset.g; sel.has(g) ? sel.delete(g) : sel.add(g); b.classList.toggle('on', sel.has(g)); });
+  $('#tpGo').onclick = async () => {
+    if (!sel.size) return toast('Pick at least one genre.');
+    sel.forEach(g => { T.genres[g] = Math.max(T.genres[g] || 0, 5); }); T.events = Math.max(T.events, 3); saveTaste();
+    $('#tpGo').textContent = 'Building…'; $('#tpGo').disabled = true;
+    const p = await refreshForYou(true); closeSheet();
+    if (p) go({ v: 'playlist', id: p.id }); else toast('Couldn’t build the station. Check your connection.');
+  };
+}
+
 async function render() {
   S.ctx = {};
   const v = view(); const fn = V[v.v] || V.home;
@@ -784,7 +911,7 @@ function settingsSheet() {
   openSheet(`<p class="sheet-title">Tonebox</p><div id="stInfo"><div class="spinner"></div></div>
     <div class="help"><p><b>Put Tonebox on your Home Screen</b></p><ol><li>Open this page in Safari.</li><li>Tap the Share button, then <b>Add to Home Screen</b>.</li><li>Open Tonebox from its icon. It runs full screen and keeps playing on the lock screen.</li></ol>
     <p>Songs you save for offline and files you add are stored on this phone only. Deleting Tonebox from the Home Screen or clearing Safari website data removes them.</p></div>
-    <div class="list">${act('import', I.folder, 'Add music files')}${act('clearOffline', I.trash, 'Remove all offline copies', {}, 'danger')}${act('clearAll', I.trash, 'Erase everything in Tonebox', {}, 'danger')}</div>
+    <div class="list">${act('taste', I.spark, 'Your taste')}${act('import', I.folder, 'Add music files')}${act('clearOffline', I.trash, 'Remove all offline copies', {}, 'danger')}${act('clearAll', I.trash, 'Erase everything in Tonebox', {}, 'danger')}</div>
     <p class="credit">Tonebox ${VERSION}. Online music from Audius, radio from Radio Browser. No ads, no tracking, no account.</p>`);
   (async () => {
     let used = '—', quota = '—', persisted = 'No';
@@ -847,6 +974,10 @@ const A = {
   plRename: d => { const p = S.playlists.get(d.id); inputSheet('Rename playlist', p.name, 'Save', async name => { p.name = name; await savePl(p); render(); }); },
   plDelete: d => { const p = S.playlists.get(d.id); confirmSheet(`Delete “${p.name}”?`, 'The songs stay in your library.', 'Delete', async () => { S.playlists.delete(p.id); await DB.del('playlists', p.id); back(); toast('Playlist deleted.'); }); },
   mood: d => go({ v: 'mood', k: d.k }),
+  taste: () => tasteSheet(), tastePick: () => tastePick(),
+  tasteReset: () => confirmSheet('Start over?', 'Tonebox forgets what it learned about your taste. Your library and playlists stay.', 'Start over', async () => { Object.assign(T, { artists: {}, genres: {}, moods: {}, heard: {}, skipped: {}, events: 0, at: Date.now() }); saveTaste(); render(); toast('Taste reset.'); }),
+  playFY: async () => { let p = forYouPl(); if (!p || !p.ids.length) { toast('Building your station…'); p = await refreshForYou(true); } if (p && p.ids.length) playList(p.ids, 0, FY_NAME); else toast(online() ? 'Play a few songs first so Tonebox can learn your taste.' : 'Connect to the internet to build your station.'); },
+  openFY: async () => { let p = forYouPl(); if (!p) p = await refreshForYou(true); if (p) go({ v: 'playlist', id: p.id }); },
   remix: () => render(),
   saveMix: async () => { const c = S.mixCache; if (!c) return; const p = await newPlaylist(c.name + ' mix', c.ids, { smart: { ...c.smart, updatedAt: Date.now() } }); toast(`Saved “${p.name}”. It refreshes itself every 12 hours.`); },
   newMoodPl: () => moodBuilder(),
@@ -864,7 +995,7 @@ const A = {
     openSheet(`<p class="sheet-title">Add to a playlist</p>${act('mNewPl', I.plus, 'New playlist', { id: t.id })}${pls.map(p => act('mToPl', I.list, p.name, { id: t.id, pl: p.id })).join('')}`);
   },
   mNewPl: d => { const t = getT(d.id); inputSheet('New playlist', '', 'Create', async name => { await ensureSaved(t); await newPlaylist(name, [t.id]); toast(`Added to “${name}”.`); }); },
-  mToPl: async d => { const t = getT(d.id), p = S.playlists.get(d.pl); closeSheet(); await ensureSaved(t); if (p.ids.includes(t.id)) return toast(`Already in “${p.name}”.`); p.ids.push(t.id); await savePl(p); toast(`Added to “${p.name}”.`); },
+  mToPl: async d => { const t = getT(d.id), p = S.playlists.get(d.pl); closeSheet(); await ensureSaved(t); if (p.ids.includes(t.id)) return toast(`Already in “${p.name}”.`); p.ids.push(t.id); await savePl(p); learn(t, 1.5, 'list'); toast(`Added to “${p.name}”.`); },
   mMove: async d => { const p = S.playlists.get(d.pl), i = +d.pi, j = i + +d.d; closeSheet(); if (j < 0 || j >= p.ids.length) return; [p.ids[i], p.ids[j]] = [p.ids[j], p.ids[i]]; await savePl(p); render(); },
   mRmPl: async d => { const p = S.playlists.get(d.pl); closeSheet(); p.ids.splice(+d.pi, 1); await savePl(p); render(); toast('Removed from playlist.'); },
   mRemove: d => {
@@ -881,6 +1012,7 @@ const A = {
 };
 async function toggleLove(t) {
   if (!t) return; t.loved = !t.loved;
+  learn(t, t.loved ? 4 : -3, 'love');
   if (t.loved) { await ensureSaved(t); if (S.tracks.has(t.id)) await saveTrack(t); toast('Added to Loved.'); }
   else { if (S.tracks.has(t.id)) await saveTrack(t); toast('Removed from Loved.'); }
   updateLove(); if (view().v === 'loved') render();
