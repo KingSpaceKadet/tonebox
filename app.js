@@ -1,6 +1,6 @@
 /* Tonebox 0.1.0 — an ad-free music player. Your files, the Audius catalog, live radio. */
 'use strict';
-const VERSION = '0.4.0';
+const VERSION = '0.4.1';
 const APP = 'tonebox';
 const AUD = 'https://api.audius.co/v1';
 const RADIO = 'https://de1.api.radio-browser.info/json';
