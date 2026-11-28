@@ -1009,6 +1009,8 @@ async function parseAppleFile(file) {
     agg.set(k, s);
   });
   out.songs = [...agg.values()];
+  const cPl = col('playlist name', 'playlist');
+  if (cPl >= 0) { const g = new Map(); rows.slice(1).forEach(r => { const pn = (r[cPl] || '').trim(); const t = cTitle >= 0 ? r[cTitle] : ''; if (!pn || !t) return; const k = ((cArtist >= 0 ? r[cArtist] : '') + '|' + t).toLowerCase(); if (!g.has(pn)) g.set(pn, []); const s = agg.get(k); if (s) g.get(pn).push(s); }); g.forEach((songs, name) => out.playlists.push({ name, songs })); return out; }
   if (cPlays >= 0 && cSkips < 0 && name.endsWith('.txt')) out.playlists.push({ name: file.name.replace(/\.txt$/i, ''), songs: out.songs });
   return out;
 }
@@ -1064,6 +1066,7 @@ function appleSheet() {
   openSheet(`<p class="sheet-title">Bring in your Apple Music</p>
     <p class="help">Apple doesn’t let other apps read your account without a paid developer key, so Tonebox uses a copy of your music data that you export yourself. Do this before you cancel your subscription. Tonebox uses it to learn your taste and rebuild your playlists from songs that are on Audius. The file stays on your phone.</p>
     <div class="help"><p><b>Fastest: from the Apple Music app on your PC</b></p><ol><li>Open Apple Music (or iTunes) on Windows.</li><li>Choose File, then Library, then <b>Export Library…</b> and save the .xml file.</li><li>Send it to your iPhone (for example with iCloud Drive or OneDrive) and pick it below.</li></ol>
+    <p><b>From a transfer service</b></p><ol><li>On TuneMyMusic or Soundiiz, pick Apple Music as the source and <b>Export to file</b> (CSV) as the destination.</li><li>Pick that .csv below. Each playlist in it is rebuilt.</li></ol>
     <p><b>Your full listening history: from Apple</b></p><ol><li>Go to <b>privacy.apple.com</b> and sign in.</li><li>Request a copy of your data and tick <b>Apple Media Services information</b>.</li><li>When Apple emails you (it can take a few days), unzip it and pick the Apple Music files ending in .csv or .json.</li></ol></div>
     ${T.apple ? `<p class="help">Last import: ${esc(T.apple.summary || T.apple.songs + ' songs')} (${ago(T.apple.at)})</p>` : ''}
     <div class="btn-row"><button class="btn" data-a="closeSheet">Cancel</button><button class="btn primary" data-a="pickApple">Choose files</button></div>`);
